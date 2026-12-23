@@ -1,0 +1,53 @@
+"""Run with python3.12 -m radar from the backend directory."""
+import argparse
+import logging
+import os
+from pathlib import Path
+
+from . import api, collector
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="radar")
+    parser.add_argument("--data", type=Path, default=Path(os.getenv("RADAR_DATA", "var")))
+    sub = parser.add_subparsers(dest="command", required=True)
+    serve = sub.add_parser("serve", help="Serve the read-only API")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--static", type=Path, help="Optional frontend build directory")
+    serve.add_argument("--mode", choices=["live","demo","offline"], default="live")
+    job = sub.add_parser("collect", help="Update public metrics and the equity universe")
+    job.add_argument("--once", action="store_true")
+    job.add_argument("--macro-only", action="store_true", help="Skip the equity universe")
+    job.add_argument("--interval", type=int, default=900, help="Seconds between runs (minimum 60)")
+    load = sub.add_parser("import", help="Import raw, dated call quotes")
+    load.add_argument("csv", type=Path)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    root = args.data.expanduser().resolve()
+    if args.command == "serve":
+        static = args.static.resolve() if args.static else None
+        if static and not (static / "index.html").is_file():
+            parser.error("Build the dashboard before using --static")
+        api.serve(root, args.mode, args.host, args.port, static)
+        return
+    raw = os.getenv("RADAR_SYMBOLS")
+    symbols = [s.strip() for s in raw.split(",")] if raw else None
+    if args.command == "import":
+        print("Imported observations:", collector.ingest(root, args.csv, symbols))
+    else:
+        if args.interval < 60:
+            parser.error("--interval must be at least 60 seconds")
+        collector.run(root, symbols, args.interval, args.once, args.macro_only)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except BlockingIOError:
+        raise SystemExit("Another collector or import is running")
+    except ValueError as error:
+        raise SystemExit(str(error))
+

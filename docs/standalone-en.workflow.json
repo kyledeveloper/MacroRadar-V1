@@ -1,0 +1,175 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "legend": {"entries":{"frontend":{"label":"Frontend"},"backend":{"label":"Backend"},"database":{"label":"Snapshot"},"external":{"label":"Market data"}}},
+    "title": "MacroRadar-V1 · Standalone market radar",
+    "subtitle": "Independent UI and API · SPY and equity updates run separately from page requests",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "visual_preset": "blueprint"
+  },
+  "lanes": [
+    {
+      "id": "spy",
+      "label": "SPY options"
+    },
+    {
+      "id": "service",
+      "label": "Radar request"
+    },
+    {
+      "id": "market",
+      "label": "Equities"
+    }
+  ],
+  "mainPath": [
+    "curve",
+    "report",
+    "api",
+    "page"
+  ],
+  "nodes": [
+    {
+      "id": "page",
+      "lane": "service",
+      "col": 3,
+      "type": "frontend",
+      "label": "React radar",
+      "sublabel": "Values and context",
+      "width": 192
+    },
+    {
+      "id": "api",
+      "lane": "service",
+      "col": 2,
+      "type": "backend",
+      "label": "Radar API",
+      "sublabel": "GET /api/v1/macro",
+      "width": 192
+    },
+    {
+      "id": "report",
+      "lane": "service",
+      "col": 1,
+      "type": "database",
+      "label": "Local snapshot",
+      "sublabel": "Per metric",
+      "width": 192
+    },
+    {
+      "id": "chain",
+      "lane": "spy",
+      "col": 0,
+      "type": "external",
+      "label": "SPY options",
+      "sublabel": "0–45 DTE",
+      "width": 192
+    },
+    {
+      "id": "gex",
+      "lane": "spy",
+      "col": 1,
+      "type": "backend",
+      "label": "Net GEX",
+      "width": 192
+    },
+    {
+      "id": "feeds",
+      "lane": "market",
+      "col": 0,
+      "type": "external",
+      "label": "Collect quotes",
+      "sublabel": "Bars and options",
+      "width": 192
+    },
+    {
+      "id": "facts",
+      "lane": "market",
+      "col": 1,
+      "type": "backend",
+      "label": "Pool metrics",
+      "sublabel": "Median IVR, breadth",
+      "width": 192
+    },
+    {
+      "id": "curve",
+      "lane": "service",
+      "col": 0,
+      "type": "external",
+      "label": "Macro feeds",
+      "sublabel": "Rates, vol, credit",
+      "width": 192
+    }
+  ],
+  "edges": [
+    {
+      "from": "curve",
+      "to": "report",
+      "label": "Check",
+      "role": "main"
+    },
+    {
+      "from": "report",
+      "to": "api",
+      "label": "Read",
+      "role": "main"
+    },
+    {
+      "from": "api",
+      "to": "page",
+      "label": "JSON",
+      "role": "main"
+    },
+    {
+      "from": "chain",
+      "to": "gex",
+      "label": "Quotes",
+      "role": "branch"
+    },
+    {
+      "from": "gex",
+      "to": "report",
+      "label": "GEX",
+      "role": "branch"
+    },
+    {
+      "from": "feeds",
+      "to": "facts",
+      "label": "History",
+      "role": "branch"
+    },
+    {
+      "from": "facts",
+      "to": "report",
+      "label": "Metrics",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Independent sampling",
+      "items": [
+        "One rank per eligible symbol",
+        "Show coverage and history progress"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "SPY exposure",
+      "items": [
+        "USD exposure per 1% move",
+        "Show a flip price only if found"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Missing data",
+      "items": [
+        "Flag each unavailable metric",
+        "Distinguish missing data from zero"
+      ]
+    }
+  ]
+}

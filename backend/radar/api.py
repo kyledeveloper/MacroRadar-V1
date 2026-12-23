@@ -1,0 +1,58 @@
+"""Read-only HTTP API with optional static dashboard hosting."""
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import mimetypes
+import os
+import sqlite3
+from urllib.parse import urlsplit
+
+from .application import dashboard
+
+
+def response(path, root, now, mode):
+    if path == "/health":
+        return 200, b'{"status":"ok"}'
+    if path != "/api/v1/macro":
+        return 404, b'{"error":"not_found"}'
+    try:
+        report = dashboard(root, now, mode)
+        return 200, json.dumps(report, allow_nan=False).encode()
+    except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
+        logging.exception("Cannot read published snapshot")
+        return 503, b'{"error":"snapshot_unavailable"}'
+
+
+def serve(root, mode, host, port, static=None):
+    class Handler(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.do_GET()
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            kind = "application/json"
+            if static and (path == "/" or path.startswith("/assets/") or path == "/favicon.svg"):
+                asset = (static / ("index.html" if path == "/" else path[1:])).resolve()
+                if not asset.is_relative_to(static) or not asset.is_file():
+                    self.send_error(404)
+                    return
+                status, body = 200, asset.read_bytes()
+                kind = mimetypes.guess_type(asset)[0] or "application/octet-stream"
+            else:
+                status, body = response(path, root, datetime.now(timezone.utc), mode)
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            if os.getenv("RADAR_ALLOWED_ORIGIN"):
+                self.send_header("Access-Control-Allow-Origin", os.environ["RADAR_ALLOWED_ORIGIN"])
+            self.end_headers()
+            if self.command == "GET":
+                self.wfile.write(body)
+
+    with ThreadingHTTPServer((host, port), Handler) as server:
+        logging.info("MacroRadar [%s] http://%s:%d", mode, host, server.server_port)
+        server.serve_forever()
+

@@ -1,0 +1,131 @@
+"""Cboe quotes, dated closing files, and verified market-wide daily P/C ratios."""
+import csv
+from datetime import date, datetime
+import json
+import re
+
+from radar.core.market_sessions import latest_completed_session_date
+from radar.data import http
+from .observations import (
+    FEED_ERRORS, missing, number, previous_sessions, read_state, reading, write_state,
+)
+
+
+_BOUNDS = {"VIX": (0.01, 500), "VIX3M": (0.01, 500), "SKEW": (80, 220), "VVIX": (50, 300)}
+
+
+def _index_reading(symbol, now, source, observed, raw, change):
+    spot = number(raw, *_BOUNDS[symbol])
+    regime = None
+    if symbol == "SKEW":
+        regime = "NORMAL" if spot <= 130 else "ELEVATED" if spot <= 145 else "HIGH_RISK"
+    if symbol == "VVIX":
+        regime = "SUBDUED" if spot < 85 else "VOL_JUMP_ALERT" if spot > 110 else "NORMAL"
+    return reading(now, source, observed, spot, regime, require_latest=True,
+                   change=round(number(change), 2) if change is not None else None)
+
+
+def _delayed(symbol, now):
+    url = f"https://cdn-api.cboe.com/api/global/delayed_quotes/quotes/_{symbol}.json"
+    payload = json.loads(http.get(url))
+    item = payload["data"]
+    for row in (payload, item):
+        if "symbol" in row and row["symbol"].lstrip("_^") != symbol:
+            raise ValueError("wrong_symbol")
+    observed = item.get("last_trade_time") or payload.get("timestamp") or payload["asof"]
+    raw = item.get("current_price", item.get("close"))
+    change = item.get("price_change", item.get("net_change", item.get("change")))
+    return _index_reading(symbol, now, "Cboe delayed quote", observed, raw, change)
+
+
+def _daily(symbol, now):
+    url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
+    lines = http.get(url).decode("utf-8-sig").splitlines()
+    rows = csv.DictReader([lines[0], *lines[max(1, len(lines) - 10):]])
+    by_date = {}
+    for row in rows:
+        day = datetime.strptime(row["DATE"], "%m/%d/%Y").date().isoformat()
+        if day <= latest_completed_session_date(now):
+            by_date[day] = number(row.get(symbol, row.get("CLOSE")), *_BOUNDS[symbol])
+    day = max(by_date)
+    prev = previous_sessions(date.fromisoformat(day), 2)[0]
+    change = by_date[day] - by_date[prev] if prev in by_date else None
+    return _index_reading(symbol, now, "Cboe daily close", day, by_date[day], change)
+
+
+def index(symbol, now):
+    result = missing("Cboe")
+    for fetch in (_delayed, _daily):
+        try:
+            candidate = fetch(symbol, now)
+        except FEED_ERRORS:
+            continue
+        if candidate["status"] == "fresh":
+            return candidate
+        result = candidate
+    return result
+
+
+def _regime(ratio, prior):
+    """Keep the original same-session VIX hysteresis bands."""
+    if ratio >= 1.05 or (prior == "BACKWARDATION" and ratio >= 0.98):
+        return "BACKWARDATION"
+    if ratio < 0.90 or (prior == "CONTANGO" and ratio < 0.95):
+        return "CONTANGO"
+    return "NEUTRAL"
+
+
+def ratio(now, cache_dir, vix, term):
+    source = "Cboe VIX / VIX3M"
+    if any(metric["status"] != "fresh" for metric in (vix, term)):
+        return missing(source)
+    day = vix["observed_at"][:10]
+    if term["observed_at"][:10] != day:
+        return missing(source, "session_mismatch")
+    path = cache_dir / "vix-regime.json"
+    old = read_state(path)
+    prior = old.get("regime") if old.get("day") == day else None
+    value = vix["value"] / term["value"]
+    regime = _regime(value, prior)
+    write_state(path, {"day": day, "regime": regime})
+    return reading(now, source, min(vix["observed_at"], term["observed_at"]), value, regime)
+
+
+def _report(day):
+    url = f"https://www.cboe.com/us/options/market_statistics/daily/?dt={day}"
+    html = http.get(url).decode("utf-8")
+    chunks = re.findall(r'__next_f\.push\(\[\s*1\s*,\s*("(?:\\.|[^"\\])*")\s*]\)', html)
+    stream = "".join(json.loads(chunk) for chunk in chunks) if chunks else html
+    dates = re.findall(r'"selectedDate"\s*:\s*"(\d{4}-\d{2}-\d{2})"', stream)
+    if set(dates) != {day}:
+        raise ValueError("report_date_mismatch")
+    matches = re.findall(r'"name"\s*:\s*"TOTAL PUT/CALL RATIO"\s*,\s*"value"\s*:\s*"([\d.]+)"', stream)
+    if len(set(matches)) != 1:
+        raise ValueError("ambiguous_report")
+    return number(matches[0], 0.4, 2.5)
+
+
+def put_call(now, cache_dir):
+    """Ten consecutive NYSE reports. A gap never shifts the sample window."""
+    source = "Cboe daily volume"
+    path = cache_dir / "put-call.json"
+    saved = read_state(path)
+    days = previous_sessions(date.fromisoformat(latest_completed_session_date(now)), 10)
+    verified = {}
+    for day in days:
+        try:
+            previous = saved.get(day)
+            if isinstance(previous, dict) and previous.get("source") == source and previous.get("day") == day:
+                value = number(previous["value"], 0.4, 2.5)
+            else:
+                value = _report(day)
+            verified[day] = dict(day=day, value=value, source=source)
+        except FEED_ERRORS:
+            continue
+    write_state(path, verified)
+    if len(verified) != 10:
+        return missing(source, "incomplete_10_session_window")
+    value = round(sum(row["value"] for row in verified.values()) / 10, 4)
+    regime = "EXTREME_FEAR" if value >= 1.20 else "FEAR" if value >= 1.02 else "NEUTRAL" if value >= .80 else "GREED"
+    return reading(now, source, days[-1], value, regime, require_latest=True, total=verified[days[-1]]["value"])
+

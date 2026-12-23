@@ -1,0 +1,163 @@
+"""Independent stock-pool collection. Summary reads never initiate network work."""
+from datetime import date, datetime, timedelta
+import time
+from statistics import median
+from urllib.error import HTTPError
+import json
+import logging
+import sqlite3
+
+from radar.core.market_sessions import latest_completed_session_date, is_completed_baseline_fresh
+from radar.core.rates import RateCurve
+from radar.data.http import alpaca_headers
+from . import providers, store
+from .reference import canonical, solve_reference, rank, REQUIRED, WINDOW
+from .store import import_csv
+
+__all__ = ["collect", "summary", "import_csv"]
+logger = logging.getLogger(__name__)
+_FEED_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
+
+
+def _name(symbols):
+    return "S&P 500" if symbols is None else "Custom"
+
+
+def _normalize(symbols):
+    result = sorted({canonical(s) for s in symbols})
+    if not 1 <= len(result) <= 1000:
+        raise ValueError("expected 1 to 1000 distinct equity symbols")
+    return result
+
+
+def _stop(exc):
+    if isinstance(exc, HTTPError) and exc.code in (401, 403, 429):
+        return "rate_limit" if exc.code == 429 else "entitlement_denied"
+    return None
+
+
+def _breadth(db, symbols, day, headers):
+    dates = providers.trading_dates(day)
+    if headers:
+        adjusted = providers.bars(symbols, day, headers, "split")
+    for symbol in symbols:
+        try:
+            if headers:
+                prices = [adjusted[symbol][d][0] for d in dates]
+                source = "Alpaca SIP split"
+            else:
+                providers.pace()
+                prices = providers.yahoo_closes(symbol, day)
+                source = "Yahoo daily close"
+            store.save_breadth(db, symbol, day, prices, source)
+        except _FEED_ERRORS as exc:
+            if _stop(exc):
+                raise
+            logger.info("No aligned 50-day history for %s (%s)", symbol, type(exc).__name__)
+
+
+def _samples(db, symbols, day, clock, rates, headers):
+    raw = providers.bars(symbols, day, headers, "raw")
+    cash = providers.dividends(symbols, day, headers)
+    for symbol in symbols:
+        try:
+            providers.pace()
+            rows = providers.calls(symbol, day, clock, rates, raw[symbol], cash[symbol], headers)
+            sample = solve_reference(rows, clock())
+        except _FEED_ERRORS as exc:
+            if _stop(exc):
+                raise
+            logger.info("No aligned IV evidence for %s (%s)", symbol, type(exc).__name__)
+            continue
+        with db:
+            store.save_iv(db, sample)
+
+
+def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
+            symbols: list[str] | None = None) -> None:
+    """Checkpoint each completed security. Caller holds the writer lock."""
+    start = time.monotonic()
+
+    def clock():
+        return now + timedelta(seconds=time.monotonic() - start)
+
+    store.initialize(db)
+    day = date.fromisoformat(latest_completed_session_date(now))
+    name = _name(symbols)
+    previous = store.current_members(db, name, day)
+    if symbols is None:
+        pool = json.loads(previous["members"]) if previous else providers.members()
+    else:
+        pool = _normalize(symbols)
+    headers = alpaca_headers()
+    reason = None if headers else "missing_credentials"
+    store.pool_record(db, name, day, pool, now, "collecting")
+    done = store.completed(db, "breadth", day)
+    known = store.completed(db, "iv", day)
+    # Finish daily bars before requesting OPRA, which can have a different entitlement.
+    for kind, completed in (("prices", done), ("calls", known)):
+        pending = [s for s in pool if s not in completed]
+        if kind == "calls" and (not headers or not pending):
+            break
+        if kind == "calls" and (not rates or rates.is_fallback):
+            reason = "rates_unavailable"
+            break
+        for offset in range(0, len(pending), 50):
+            batch = pending[offset:offset+50]
+            try:
+                if kind == "prices":
+                    _breadth(db, batch, day, headers)
+                else:
+                    _samples(db, batch, day, clock, rates, headers)
+            except _FEED_ERRORS as exc:
+                reason = _stop(exc) or "provider_error"
+                logger.warning("Equity batch failed (%s)", type(exc).__name__)
+                if _stop(exc):
+                    store.pool_record(db, name, day, pool, now, reason)
+                    return
+    store.pool_record(db, name, day, pool, now, reason)
+
+
+def summary(db: sqlite3.Connection, now: datetime, symbols: list[str] | None = None) -> dict:
+    """Only eligible observations for one completed session enter the median."""
+    day = latest_completed_session_date(now)
+    name = _name(symbols)
+    record = store.current_members(db, name, day)
+    pool = (_normalize(symbols) if symbols is not None else
+            json.loads(record["members"]) if record else [])
+    total = len(pool)
+    result = dict(name=name, total=total, eligible=0, breadth_count=0, max_days=0,
+                  required_days=REQUIRED, session=day, ivr=None, breadth=None,
+                  reason="universe_unavailable" if not pool else "insufficient_history",
+                  attempted_at=None, version=None, breadth_source=None)
+    if record and json.loads(record["members"]) == pool:
+        result.update(attempted_at=record["attempted_at"], version=record["version"],
+                      reason=record["reason"] or "insufficient_history")
+    if not pool or not db.execute("SELECT 1 FROM sqlite_master WHERE name='equity_iv'").fetchone():
+        return result
+    if not is_completed_baseline_fresh(day, now):
+        result["reason"] = "stale"
+        return result
+    ranks = []
+    for symbol in pool:
+        rows = db.execute("""SELECT session,iv FROM equity_iv
+            WHERE symbol=? AND series=? AND session<=? AND conflict IS NULL
+            ORDER BY session DESC LIMIT ?""", (symbol, store.SERIES, day, WINDOW)).fetchall()
+        result["max_days"] = max(result["max_days"], len(rows))
+        if rows and rows[0][0] == day:
+            value = rank([r[1] for r in reversed(rows)])
+            if value is not None and 0 <= value <= 1:
+                ranks.append(value)
+    members = set(pool)
+    bars = [(r[1], r[2]) for r in db.execute(
+        "SELECT symbol,above,source FROM equity_breadth WHERE session=?", (day,)) if r[0] in members]
+    result.update(eligible=len(ranks), breadth_count=len(bars),
+                  breadth_source=", ".join(sorted({source for _, source in bars})) or None)
+    if len(ranks)*5 >= total*4:
+        result.update(ivr=round(median(ranks)*100, 1), reason=None)
+    elif ranks:
+        result["reason"] = "insufficient_coverage"
+    if len(bars)*5 >= total*4:
+        result["breadth"] = round(sum(above for above, _ in bars)*100/len(bars), 2)
+    return result
+

@@ -1,0 +1,176 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "legend": {"entries":{"frontend":{"label":"前端"},"backend":{"label":"后端计算"},"database":{"label":"数据快照"},"external":{"label":"行情源"}}},
+    "title": "MacroRadar-V1 · 独立市场雷达",
+    "subtitle": "独立前后端 · SPY 期权链与股票池独立采集，页面读取最近一次发布的结果",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "visual_preset": "blueprint"
+  },
+  "lanes": [
+    {
+      "id": "spy",
+      "label": "SPY 期权链"
+    },
+    {
+      "id": "service",
+      "label": "雷达请求"
+    },
+    {
+      "id": "market",
+      "label": "股票池"
+    }
+  ],
+  "mainPath": [
+    "curve",
+    "report",
+    "api",
+    "page"
+  ],
+  "nodes": [
+    {
+      "id": "page",
+      "width": 192,
+      "lane": "service",
+      "col": 3,
+      "type": "frontend",
+      "label": "React 雷达",
+      "sublabel": "指标、说明与时效"
+    },
+    {
+      "id": "api",
+      "width": 192,
+      "lane": "service",
+      "col": 2,
+      "type": "backend",
+      "label": "独立接口",
+      "sublabel": "GET /api/v1/macro"
+    },
+    {
+      "id": "report",
+      "width": 192,
+      "lane": "service",
+      "col": 1,
+      "type": "database",
+      "label": "独立快照",
+      "sublabel": "按指标发布"
+    },
+    {
+      "id": "chain",
+      "width": 192,
+      "lane": "spy",
+      "col": 0,
+      "type": "external",
+      "label": "SPY 双侧报价",
+      "sublabel": "0–45 天到期"
+    },
+    {
+      "id": "gex",
+      "width": 192,
+      "lane": "spy",
+      "col": 1,
+      "type": "backend",
+      "label": "计算净 GEX",
+      "sublabel": "Black-76 · Gamma flip"
+    },
+    {
+      "id": "feeds",
+      "width": 192,
+      "lane": "market",
+      "col": 0,
+      "type": "external",
+      "label": "股票池采集",
+      "sublabel": "股票日线与期权链"
+    },
+    {
+      "id": "facts",
+      "width": 192,
+      "lane": "market",
+      "col": 1,
+      "type": "backend",
+      "label": "股票池统计",
+      "sublabel": "IVR 中位数与广度"
+    },
+    {
+      "id": "curve",
+      "width": 192,
+      "lane": "service",
+      "col": 0,
+      "type": "external",
+      "label": "宏观行情",
+      "sublabel": "利率、波动与信用"
+    }
+  ],
+  "edges": [
+    {
+      "from": "curve",
+      "to": "report",
+      "label": "校验",
+      "role": "main"
+    },
+    {
+      "from": "report",
+      "to": "api",
+      "label": "读取",
+      "role": "main"
+    },
+    {
+      "from": "api",
+      "to": "page",
+      "label": "响应",
+      "role": "main"
+    },
+    {
+      "from": "chain",
+      "to": "gex",
+      "label": "全链",
+      "role": "branch"
+    },
+    {
+      "from": "gex",
+      "to": "report",
+      "label": "敞口",
+      "role": "branch"
+    },
+    {
+      "from": "feeds",
+      "to": "facts",
+      "label": "历史",
+      "role": "branch"
+    },
+    {
+      "from": "facts",
+      "to": "report",
+      "label": "统计",
+      "role": "branch"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "独立采样",
+      "items": [
+        "股票池内每个标的只计一次",
+        "展示样本覆盖与历史积累进度"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "SPY 净敞口",
+      "items": [
+        "按标的变动 1% 的美元敞口展示",
+        "仅在找到过零点时展示对应价格"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "数据缺口",
+      "items": [
+        "失效指标单独标记为不可用",
+        "缺失值与真实零值分开显示"
+      ]
+    }
+  ]
+}

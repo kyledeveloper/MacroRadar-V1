@@ -1,0 +1,195 @@
+"""Offline end-to-end contracts for independent macro feeds."""
+from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
+import json
+import math
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from radar.macro import collect
+
+
+NOW = datetime(2026, 10, 9, 22, tzinfo=timezone.utc)
+DATES = ["2026-09-" + str(d) for d in (11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30)]
+DATES += ["2026-10-0" + str(d) for d in (1, 2, 5, 6, 7, 8, 9)]
+
+
+def encoded(value):
+    return json.dumps(value).encode()
+
+
+def stamp(day):
+    return datetime.fromisoformat(day + "T20:00:00+00:00").timestamp()
+
+
+class Feeds:
+    def __init__(self):
+        self.calls = []
+        self.prices = {"VIX": 21, "VIX3M": 20, "SKEW": 139.0, "VVIX": 111}
+        self.missing = set()
+        self.bars = DATES.copy()
+        self.quote_dates = {}
+        self.null_last_close = False
+        self.wrong_report = False
+        self.pc_value = None
+
+    def __call__(self, url, headers=None):
+        self.calls.append(url)
+        if any(key in url for key in self.missing):
+            raise OSError("offline")
+        if "treasury.gov" in url:
+            return (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><content><properties>'
+                    b'<NEW_DATE>2026-10-09T00:00:00</NEW_DATE><BC_1MONTH>4.25</BC_1MONTH>'
+                    b'<BC_2YEAR>4.2</BC_2YEAR><BC_10YEAR>4.03</BC_10YEAR>'
+                    b'<BC_3MONTH>4</BC_3MONTH><TC_10YEAR>1.84</TC_10YEAR>'
+                    b'</properties></content></entry></feed>')
+        if "fredgraph" in url:
+            return b"observation_date,BAMLH0A0HYM2\n2026-10-08,3.91\n2026-10-09,.\n"
+        if "daily_prices" in url:
+            return b"DATE,OPEN,HIGH,LOW,CLOSE\n10/08/2026,23,25,21,22\n10/09/2026,21,22,19,20"
+        if "delayed_quotes" in url:
+            symbol = url.split("_")[-1].split(".")[0]
+            timestamp = self.quote_dates.get(symbol, "2026-10-09T20:15:00Z")
+            return encoded({"symbol": "_" + symbol, "data": {
+                "last_trade_time": timestamp, "current_price": self.prices[symbol], "price_change": 0}})
+        if "market_statistics" in url:
+            day = url.split("dt=")[1]
+            if day > DATES[-1]:
+                raise OSError("no newer report published")
+            data = {"selectedDate": "2026-10-08" if self.wrong_report else day,
+                    "ratios": [{"name": "TOTAL PUT/CALL RATIO",
+                                "value": self.pc_value or ("1.21" if day == DATES[-1] else "1.01")}]}
+            stream = json.dumps(data, separators=(",", ":"))
+            return "".join(f"self.__next_f.push([1,{json.dumps(part)}])"
+                           for part in (stream[:52], stream[52:])).encode()
+        if "MOVE" in url:
+            meta = {"symbol": "^MOVE", "regularMarketPrice": 93.22, "regularMarketTime": stamp(DATES[-1])}
+            return encoded({"chart": {"result": [{"meta": meta}]}})
+        if "/SPY" in url:
+            prices = [500 * math.exp(i % 2 * .01) for i in range(len(self.bars))]
+            if self.null_last_close:
+                prices[-1] = None
+            return encoded({"chart": {"result": [{"meta": {"symbol": "SPY", "regularMarketPrice": 499},
+                "timestamp": list(map(stamp, self.bars)),
+                "indicators": {"quote": [{"close": prices}], "adjclose": [{"adjclose": [1] * 21}]}}]}})
+        raise AssertionError(url)
+
+
+class MacroFeeds(unittest.TestCase):
+    def setUp(self):
+        cache = TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.directory = Path(cache.name)
+        self.feed = Feeds()
+        transport = patch("radar.data.http.get", side_effect=self.feed)
+        transport.start()
+        self.addCleanup(transport.stop)
+
+    def test_live_schema_units_and_session_alignment(self):
+        curve, m = collect(NOW, self.directory)
+        self.assertFalse(curve.is_fallback)
+        self.assertAlmostEqual(curve.get_rate(10), .0403)
+        self.assertEqual(curve.asof, DATES[-1])
+        expected = {"rate10": 4.03, "spread": -17, "tips": 1.84, "hy": 391, "vix": 21, "ratio": 1.05,
+                    "pc": 1.03, "vvix": 111, "skew": 139, "move": 93.2,
+                    "vrp": round(21 - math.sqrt(252 * 20 / 19), 2)}
+        for key, value in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(m[key]["status"], "fresh")
+                self.assertAlmostEqual(m[key]["value"], value)
+                self.assertTrue(m[key]["observed_at"])
+                self.assertIsNone(m[key]["reason"])
+        self.assertEqual(m["skew"]["change"], 0)
+        self.assertEqual(m["ratio"]["regime"], "BACKWARDATION")
+        self.assertEqual(m["vvix"]["regime"], "VOL_JUMP_ALERT")
+        self.assertEqual(m["vrp"]["regime"], "RICH_PREMIUM")
+        self.assertEqual(m["hy"]["observed_at"], DATES[-2])
+        self.assertEqual(m["tips"]["regime"], "MODERATE")
+        self.assertEqual(m["hy"]["regime"], "CAUTION")
+
+    def test_corrupt_or_missing_legs_are_isolated_and_strict(self):
+        self.feed.bars[-4] = self.feed.bars[-5]
+        self.feed.prices["VVIX"] = True
+        self.feed.quote_dates["VIX3M"] = "2026-10-08T20:00:00Z"
+        self.feed.missing.update(["daily_prices", "2026-10-07", "treasury.gov"])
+        curve, m = collect(NOW, self.directory)
+        self.assertTrue(curve.is_fallback)
+        for key in ("rate10", "spread", "pc", "vrp", "ratio", "vvix"):
+            self.assertIsNone(m[key]["value"], key)
+            self.assertEqual(m[key]["status"], "unavailable")
+            self.assertTrue(m[key]["reason"])
+        self.assertEqual(m["vix"]["value"], 21)
+        self.assertEqual(m["hy"]["value"], 391)
+
+    def test_report_must_match_date_and_temporal_guards(self):
+        self.feed.wrong_report = True
+        self.feed.missing.update(["daily_prices"])
+        self.feed.quote_dates["VIX"] = "2026-10-09T22:30:00Z"
+        self.feed.quote_dates["SKEW"] = "2026-10-09T17:30:00"
+        _, m = collect(NOW, self.directory)
+        for key in ("pc", "vix", "skew", "ratio", "vrp"):
+            self.assertEqual(m[key]["status"], "unavailable")
+
+    def test_official_daily_close_backup_and_expired_readings(self):
+        self.feed.missing.add("delayed_quotes")
+        _, m = collect(NOW, self.directory)
+        self.assertEqual(m["vix"]["value"], 20)
+        self.assertEqual(m["vix"]["observed_at"], DATES[-1])
+        _, later = collect(NOW + timedelta(days=6), self.directory)
+        for key in ("rate10", "spread", "vix", "move", "tips", "hy", "pc"):
+            self.assertNotEqual(later[key]["status"], "fresh", key)
+
+    def test_reuses_only_verified_reports_and_preserves_same_day_hysteresis(self):
+        collect(NOW, self.directory)
+        self.feed.calls.clear()
+        self.feed.prices["VIX"] = 20
+        _, m = collect(NOW, self.directory)
+        self.assertFalse(any("market_statistics" in url for url in self.feed.calls))
+        self.assertEqual(m["ratio"]["regime"], "BACKWARDATION")
+        self.assertEqual(m["pc"]["value"], 1.03)
+
+    def test_no_synthetic_quotes_on_outage(self):
+        self.feed.missing.add("https:")
+        curve, m = collect(NOW, self.directory)
+        self.assertTrue(curve.is_fallback)
+        self.assertTrue(all(metric["value"] is None for metric in m.values()))
+        json.dumps(m, allow_nan=False)
+
+    def test_pc_extreme_fear_contract_at_inclusive_threshold(self):
+        self.feed.pc_value = "1.20"
+        _, m = collect(NOW, self.directory)
+        self.assertEqual(m["pc"]["regime"], "EXTREME_FEAR")
+        self.assertEqual(m["pc"]["total"], 1.2)
+
+    def test_extreme_fear_requires_fresh_evidence_for_each_signal(self):
+        from radar.macro import extreme_fear
+        self.assertIsNone(extreme_fear({}))
+        m = {"vix": dict(value=29.99, status="fresh"), "ratio": dict(value=1, status="fresh", regime="NEUTRAL"),
+             "pc": dict(value=1.19, status="fresh")}
+        self.assertIs(extreme_fear(m), False)
+        for key, signal in (("vix", {"value": 30}), ("ratio", {"regime": "BACKWARDATION"}), ("pc", {"value": 1.2})):
+            with self.subTest(key=key):
+                changed = {**m, key: {**m[key], **signal}}
+                self.assertIs(extreme_fear(changed), True)
+                changed[key]["status"] = "stale"
+                self.assertIsNone(extreme_fear(changed))
+
+    def test_incomplete_http_reads_do_not_abort_other_feeds(self):
+        def partial(url, headers=None):
+            if "fredgraph" in url:
+                raise IncompleteRead(b"partial")
+            return self.feed(url, headers)
+        with patch("radar.data.http.get", side_effect=partial):
+            _, m = collect(NOW, self.directory)
+        self.assertEqual(m["hy"]["status"], "unavailable")
+        self.assertEqual(m["pc"]["status"], "fresh")
+
+    def test_limit_fred_history_and_never_substitute_spot_for_missing_close(self):
+        self.feed.null_last_close = True
+        _, m = collect(NOW, self.directory)
+        self.assertIsNone(m["hv20"]["value"])
+        self.assertIsNone(m["vrp"]["value"])
+        self.assertTrue(any("cosd=2026-10-02" in url for url in self.feed.calls))
+
