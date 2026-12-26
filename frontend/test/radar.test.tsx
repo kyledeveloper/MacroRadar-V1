@@ -6,6 +6,7 @@ import {expect, test, vi} from 'vitest';
 import {App, Dashboard} from '../src/App';
 import {parseSnapshot} from '../src/snapshot';
 import {packs} from '../src/i18n';
+import {knownRegimes, regimeHealth} from '../src/health';
 
 const today = '2026-09-11';
 const metric = {status:'fresh', value:0, source:'Example', observed_at:today, reason:null};
@@ -23,6 +24,37 @@ test('every locale has all descriptions, statuses, and dashboard labels',()=>{
     expect(Object.keys(pack).sort()).toEqual(Object.keys(packs['en-US']).sort());
     expect(Object.values(pack).every(v=>v.trim())).toBe(true);
   }
+});
+
+test('every directional regime maps to one of the three health levels',()=>{
+  const regimes=Object.keys(packs['en-US']).filter(key=>/^[A-Z_]+$/.test(key)).sort();
+  expect([...knownRegimes].sort()).toEqual(regimes);
+  expect(new Set(knownRegimes.map(regimeHealth))).toEqual(new Set(['good','caution','risk']));
+  expect(regimeHealth(null)).toBeNull();
+  expect(regimeHealth('UNKNOWN_REGIME')).toBeNull();
+});
+
+test('fresh regime badges show health colours while non-directional status stays neutral',()=>{
+  const parsed=parseSnapshot({...sample,metrics:{...sample.metrics,
+    gex:{...metric,value:1,regime:'POSITIVE_GAMMA'},
+    breadth:{...metric,value:42,regime:'NEUTRAL'},
+    hy:{...metric,value:510,regime:'DISTRESS'},
+    vix:{...metric,value:21,regime:null}}});
+  const node=document.createElement('div');
+  node.innerHTML=renderToStaticMarkup(<Dashboard snapshot={parsed} lang="en-US"/>);
+  const tag=(key:string)=>node.querySelector('[data-metric="'+key+'"] .tag')!;
+  expect(tag('gex').getAttribute('data-health')).toBe('good');
+  expect(tag('gex').classList.contains('health-good')).toBe(true);
+  expect(tag('breadth').getAttribute('data-health')).toBe('caution');
+  expect(tag('breadth').classList.contains('health-caution')).toBe(true);
+  expect(tag('hy').getAttribute('data-health')).toBe('risk');
+  expect(tag('hy').classList.contains('health-risk')).toBe(true);
+  expect(tag('hy').getAttribute('aria-label')).toContain('Health: Risk');
+  expect(tag('vix').hasAttribute('data-health')).toBe(false);
+  expect(tag('vix').classList.contains('fresh')).toBe(true);
+  expect(node.querySelector('.healthLegend')!.textContent).toContain('Healthy');
+  expect(node.querySelector('.healthLegend')!.textContent).toContain('Neutral');
+  expect(node.querySelector('.healthLegend')!.textContent).toContain('Risk');
 });
 
 test('a valid zero is distinct from absent, undated, stale, and fallback data',()=>{
@@ -106,6 +138,7 @@ test('Nasdaq estimates retain unknown observation time and expose evidence',()=>
   expect(gex).toContain('Positive gamma');
   expect(gex).toContain('Model estimate · Positive gamma');
   expect(gex).not.toContain('Current');
+  expect(el.querySelector('[data-metric=gex] .tag')!.hasAttribute('data-health')).toBe(false);
   expect(el.textContent).toContain('3,200 / 4,700');
   expect(el.textContent).toContain('Quote time and open-interest date are unverified');
   expect(el.textContent).not.toContain('T+1 open interest');

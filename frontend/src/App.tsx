@@ -2,6 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, ChevronDown, CircleAlert, Clock3, Globe2, Landmark,
   Layers3, Radar, RefreshCw, ScanLine, X} from 'lucide-react';
 import {packs, message, type Language} from './i18n';
+import {regimeHealth, type Health} from './health';
 import {load, type Name, type Reading, type Snapshot} from './snapshot';
 
 const sections = [
@@ -14,6 +15,8 @@ const tickers:Record<Name,string>={
   rate10:'UST 10Y', spread:'10Y − 2Y',tips:'TIPS 10Y',hy:'HY OAS',move:'MOVE',
   ivr:'IVR · 30D',breadth:'> 50 DMA',vrp:'VIX − HV20',gex:'SPY · GEX',flip:'SPY · FLIP',
 };
+const healthKeys={good:'health_good',caution:'health_caution',risk:'health_risk'} as const;
+const healthOrder:Health[]=['good','caution','risk'];
 
 function dateLabel(raw:string|null,lang:Language){
   if (!raw) return '—';
@@ -33,15 +36,22 @@ function formatted(key:Name,value:number|null,lang:Language){
 }
 
 function Tag({reading,lang}:{reading:Reading,lang:Language}){
+  const t=packs[lang];
   const uncertain=reading.coverageLimited || (reading.quoteTimeUnknown && !reading.regime);
   const model=reading.modelRegime ? message(lang,reading.modelRegime) : null;
-  const label=(model ? packs[lang].modelEstimate+' · '+model : null)
+  const label=(model ? t.modelEstimate+' · '+model : null)
     || (reading.status==='fresh' && !uncertain ? message(lang,reading.regime) : null)
-    || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? packs[lang].estimated : packs[lang][reading.status]);
-  const estimate=!model && reading.quality==='estimated' && label!==packs[lang].estimated ? ' · '+packs[lang].estimated : '';
+    || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? t.estimated : t[reading.status]);
+  const estimate=!model && reading.quality==='estimated' && label!==t.estimated ? ' · '+t.estimated : '';
   const style=reading.status==='fresh' && (reading.quality==='estimated' || uncertain || reading.quoteTimeUnknown)
     ? 'estimated' : reading.status;
-  return <span className={'tag '+style} title={label+estimate}>{label}{estimate}</span>;
+  // Health colours only describe a verified directional reading; stale, estimated
+  // and otherwise uncertain values keep their status colour.
+  const health=style==='fresh' ? regimeHealth(reading.regime) : null;
+  const healthText=health ? t.healthTitle+': '+t[healthKeys[health]] : '';
+  return <span className={'tag '+style+(health?' health-'+health:'')} data-health={health??undefined}
+    aria-label={health ? label+estimate+' · '+healthText : undefined}
+    title={label+estimate+(healthText?' · '+healthText:'')}>{label}{estimate}</span>;
 }
 
 function GammaEvidence({reading:m,lang,detail=false}:{reading:Reading,lang:Language,detail?:boolean}){
@@ -284,7 +294,14 @@ export function Dashboard({snapshot,lang}:Props){
         {title==='equities' && <p className="note">{t.ivrHelp}</p>}
       </section>)}
     </div>
-    <footer><Clock3 size={14}/>{t.legend}</footer>
+    <footer><Clock3 size={14}/>{t.legend}
+      <span className="healthLegend">
+        <b>{t.healthTitle}</b>
+        {healthOrder.map(health=><span key={health}>
+          <i className={'healthDot '+health} aria-hidden="true"/>{t[healthKeys[health]]}
+        </span>)}
+      </span>
+    </footer>
     {selected&&<Detail name={selected} lang={lang} snapshot={snapshot} close={()=>select(null)}/>}
   </>;
 }

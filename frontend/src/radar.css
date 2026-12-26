@@ -34,6 +34,9 @@ h1 { font-size: 29px; letter-spacing: -.7px }
 .mode::before { content: ""; width: 6px; height: 6px; background: currentColor; border-radius: 50% }
 .demo, .stale { color: #8e5009; background: #fff0d4 }
 .live, .fresh { color: #006857; background: #def5eb }
+.tag.health-good { color: #006857; background: #def5eb }
+.tag.health-caution { color: #8e5009; background: #fff0d4 }
+.tag.health-risk { color: #9f2417; background: #fbe6e3 }
 .highlights, .groups { display: grid; gap: 18px; grid-template-columns: 1.3fr 1fr }
 section, .blank {
   min-width: 0; border: 1px solid var(--border); border-radius: 16px;
@@ -53,6 +56,9 @@ section, .blank {
 .gamma .tag { background:#305554; color: #dce9e5 }
 .gamma .fresh { color:#88f6c7; background:#0f5948 }
 .gamma .stale { color: #ffddab; background: #55461e }
+.gamma .tag.health-good { color: #88f6c7; background: #0f5948 }
+.gamma .tag.health-caution { color: #ffddab; background: #55461e }
+.gamma .tag.health-risk { color: #ffb4ab; background: #5b2521 }
 .flip { font-size: 13px; margin-top: 17px; color: #d0e6e2 }
 .flip strong { color: white; font-size: 16px }
 .gammaNote { color: #c5ddd8; font-size: 12px; margin-top: 16px; max-width: 62% }
@@ -80,7 +86,14 @@ h3 { font-size: 16px; padding: 18px 20px 15px; letter-spacing: -.25px }
 .arrow { flex-shrink:0; color: #8da09d }
 .row:hover .arrow { color: var(--mint) }
 .note { margin: 10px 18px 18px; background:#eff6f4; padding: 14px 16px; font-size: 12px; line-height: 1.8; color:#45665f; border-radius:10px }
-footer { margin: 22px 0 36px; justify-content:center }
+footer { margin: 22px 0 36px; justify-content:center; flex-wrap:wrap }
+.healthLegend { display:inline-flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:4px 11px; margin-left:8px }
+.healthLegend > span { display:inline-flex; align-items:center; gap:4px }
+.healthLegend b { font-weight:600 }
+.healthDot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50% }
+.healthDot.good { background:#159e83 }
+.healthDot.caution { background:#d99a16 }
+.healthDot.risk { background:#d6493a }
 .blank { justify-content:center; padding: 75px 22px; color:var(--sub) }
 dialog { border: none; border-radius:18px; width:min(440px,92%); padding:0; color:inherit; box-shadow:0 32px 90px #09272742 }
 dialog::backdrop { background:#051f2680; backdrop-filter:blur(3px) }
