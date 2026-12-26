@@ -11,7 +11,7 @@ def example():
         "vvix": (111, "VOL_JUMP_ALERT"), "vrp": (4.73, "RICH_PREMIUM"), "ivr": (42.6, "NEUTRAL"),
         "hy": (391, "CAUTION"), "tips": (1.84, "MODERATE"), "move": (93.2, "NORMAL"),
         "breadth": (62.5, "BREADTH_EXPANSION"), "gex": (3.0373, "POSITIVE_GAMMA"),
-        "flip": (776.35, None), "hv20": (16.27, None), "vix3m": (20, None),
+        "flip": (776.36, None), "hv20": (16.27, None), "vix3m": (20, None),
     }
     metrics = {key: dict(value=v, regime=label, reason=None, observed_at="2026-10-09",
                          status="fresh", source="Demo") for key,(v,label) in values.items()}

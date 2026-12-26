@@ -55,14 +55,16 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(obj['metrics']['gex']['value'])
         self.assertEqual(obj['pool']['total'],1)
 
-    def test_no_entitlement_never_presents_a_public_chain_as_verified(self):
+    def test_free_source_failure_never_fabricates_gex(self):
         with writer(self.root) as db, patch.dict("os.environ", {}, clear=True), \
              patch("radar.collector.macro.collect",return_value=(RateCurve({1:.04},asof='2026-10-09'),{})), \
+             patch("radar.data.nasdaq.fetch",side_effect=TimeoutError) as public, \
              patch("socket.socket.connect",side_effect=AssertionError("unexpected SPY network request")), \
              patch("socket.getaddrinfo",side_effect=AssertionError("unexpected SPY DNS request")):
             refresh(db,self.root,NOW,include_pool=False)
         report = json.loads(response("/api/v1/macro",self.root,NOW,"live")[1])
-        self.assertEqual(report["metrics"]["gex"]["reason"],"missing_credentials")
+        public.assert_called_once()
+        self.assertEqual(report["metrics"]["gex"]["reason"],"source_error")
         self.assertIsNone(report["metrics"]["flip"]["value"])
 
     def test_pool_schedule_respects_session_and_backoff(self):
@@ -85,3 +87,12 @@ class ServiceTests(unittest.TestCase):
         body = json.loads(response("/api/v1/macro",self.root,NOW+timedelta(hours=1),"live")[1])
         self.assertGreater(datetime.fromisoformat(body["timestamp"]),pool.call_args.args[1])
 
+    def test_public_breadth_retries_once_after_next_open(self):
+        pool = dict(session='2026-10-09', attempted_at=NOW.isoformat(), reason='missing_credentials',
+                    total=503, breadth_count=1)
+        opened = datetime(2026, 10, 12, 14, tzinfo=timezone.utc)
+        self.assertFalse(pool_due(pool, opened - timedelta(hours=1)))
+        self.assertFalse(pool_due(pool, opened - timedelta(days=1)))
+        self.assertTrue(pool_due(pool, opened))
+        self.assertFalse(pool_due(dict(pool, attempted_at=opened.isoformat()), opened+timedelta(hours=2)))
+        self.assertFalse(pool_due(dict(pool, breadth_count=503), opened))

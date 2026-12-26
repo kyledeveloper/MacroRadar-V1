@@ -117,7 +117,7 @@ def _options(dates, headers, observed, clock, inventory):
     return rows
 
 
-def fetch(now: datetime, headers: dict) -> tuple[dict, str]:
+def fetch(now: datetime, headers: dict, *, on_spot=None) -> tuple[dict, str]:
     """Read-only, strict OPRA/SIP. Never substitute indicative quotes for missing data."""
     host = _CONTRACT_HOST.get(os.getenv("RADAR_ALPACA_ENV", "paper"))
     if not host or not now.tzinfo or not headers:
@@ -129,6 +129,8 @@ def fetch(now: datetime, headers: dict) -> tuple[dict, str]:
 
     spot = next(_pages(_DATA + "/v2/stocks/quotes/latest", dict(symbols="SPY",feed="sip"), headers))
     observed, bid, ask = _quote(spot["quotes"]["SPY"], clock)
+    if on_spot is not None:
+        on_spot(observed, (bid + ask) / 2)
     oi_day = latest_completed_session_date(datetime.combine(observed.date(), time(), NY_TZ))
     dates = dict(expiration_date_gte=observed.date().isoformat(),
                  expiration_date_lte=(observed.date()+timedelta(days=45)).isoformat())

@@ -1,13 +1,13 @@
 """Market adapters for dated constituents, prices and synchronized OPRA quotes."""
 import csv
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import io
 import json
 import os
 import time
 from urllib.parse import urlencode
 
-from radar.core.market_sessions import NY_TZ, is_nyse_trading_day
+from radar.core.market_sessions import is_nyse_trading_day
 from radar.data import http
 from .reference import FEED, METHOD, amount, canonical, contract_details, timestamp, validate
 
@@ -47,17 +47,6 @@ def trading_dates(day):
             dates.append(day)
         day -= timedelta(days=1)
     return dates
-
-
-def yahoo_closes(symbol, day):
-    ticker = symbol.replace(".", "-")
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=3mo"
-    data = json.loads(http.get(url))["chart"]["result"][0]
-    if data["meta"]["symbol"] != ticker:
-        raise ValueError("wrong chart symbol")
-    times, prices = data["timestamp"], data["indicators"]["quote"][0]["close"]
-    bars = {datetime.fromtimestamp(t, NY_TZ).date(): price for t, price in zip(times, prices, strict=True)}
-    return [amount(bars[d]) for d in trading_dates(day)]
 
 
 def bars(symbols, day, headers, adjustment):

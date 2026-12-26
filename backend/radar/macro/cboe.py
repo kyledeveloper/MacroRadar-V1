@@ -1,10 +1,12 @@
 """Cboe quotes, dated closing files, and verified market-wide daily P/C ratios."""
 import csv
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 import json
 import re
 
-from radar.core.market_sessions import latest_completed_session_date
+from radar.core.market_sessions import (
+    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
+)
 from radar.data import http
 from .observations import (
     FEED_ERRORS, missing, number, previous_sessions, read_state, reading, write_state,
@@ -12,6 +14,45 @@ from .observations import (
 
 
 _BOUNDS = {"VIX": (0.01, 500), "VIX3M": (0.01, 500), "SKEW": (80, 220), "VVIX": (50, 300)}
+
+
+def current_quote(now, stamp):
+    try:
+        quote = datetime.fromisoformat(stamp)
+        if quote.tzinfo is None or now.tzinfo is None:
+            return False
+        local = to_ny_time(quote)
+        day = local.date()
+        return (day == to_ny_time(now).date() and is_nyse_trading_day(day)
+                and time(9, 30) <= local.time() <= session_close(day, "cash_regular")
+                and timedelta(0) <= now - quote <= timedelta(minutes=30))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def synchronized(now, vix, term):
+    if any(m.get("status") != "fresh" for m in (vix, term)):
+        return False
+    left, right = vix.get("observed_at"), term.get("observed_at")
+    if left == right == latest_completed_session_date(now):
+        return is_completed_baseline_fresh(left, now)
+    return (current_quote(now, left) and current_quote(now, right)
+            and abs(datetime.fromisoformat(left) - datetime.fromisoformat(right)) <= timedelta(minutes=5))
+
+
+def volatility_pair(now):
+    pair = (index("VIX", now), index("VIX3M", now))
+    if synchronized(now, *pair):
+        return pair
+    if all(m["status"] == "fresh" for m in pair):
+        try:
+            daily = tuple(m if len(m["observed_at"]) == 10 else _daily(symbol, now)
+                          for symbol, m in zip(("VIX", "VIX3M"), pair))
+            if synchronized(now, *daily):
+                return daily
+        except FEED_ERRORS:
+            pass
+    return pair
 
 
 def _index_reading(symbol, now, source, observed, raw, change):
@@ -33,6 +74,8 @@ def _delayed(symbol, now):
         if "symbol" in row and row["symbol"].lstrip("_^") != symbol:
             raise ValueError("wrong_symbol")
     observed = item.get("last_trade_time") or payload.get("timestamp") or payload["asof"]
+    if symbol in ("VIX", "VIX3M") and not current_quote(now, observed):
+        raise ValueError("invalid_quote_time")
     raw = item.get("current_price", item.get("close"))
     change = item.get("price_change", item.get("net_change", item.get("change")))
     return _index_reading(symbol, now, "Cboe delayed quote", observed, raw, change)
@@ -77,18 +120,22 @@ def _regime(ratio, prior):
 
 def ratio(now, cache_dir, vix, term):
     source = "Cboe VIX / VIX3M"
-    if any(metric["status"] != "fresh" for metric in (vix, term)):
-        return missing(source)
-    day = vix["observed_at"][:10]
-    if term["observed_at"][:10] != day:
-        return missing(source, "session_mismatch")
+    if not synchronized(now, vix, term):
+        return missing(source, "quote_mismatch")
+    observed = vix["observed_at"]
+    if len(observed) > 10:
+        observed = min(to_ny_time(datetime.fromisoformat(m["observed_at"])) for m in (vix, term)).isoformat()
     path = cache_dir / "vix-regime.json"
     old = read_state(path)
-    prior = old.get("regime") if old.get("day") == day else None
+    previous = old.get("observed_at")
+    prior = None
+    if previous == observed or (current_quote(now, previous) and len(observed) > 10
+                                and datetime.fromisoformat(previous) <= datetime.fromisoformat(observed)):
+        prior = old.get("regime")
     value = vix["value"] / term["value"]
     regime = _regime(value, prior)
-    write_state(path, {"day": day, "regime": regime})
-    return reading(now, source, min(vix["observed_at"], term["observed_at"]), value, regime)
+    write_state(path, {"observed_at": observed, "regime": regime})
+    return reading(now, source, observed, value, regime)
 
 
 def _report(day):

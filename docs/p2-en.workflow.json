@@ -1,0 +1,203 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "Frontend"
+        },
+        "backend": {
+          "label": "Backend"
+        },
+        "database": {
+          "label": "Snapshot"
+        },
+        "external": {
+          "label": "Market data"
+        }
+      }
+    },
+    "title": "SPY · American pricing and history",
+    "subtitle": "Keep the same book and baseline. Evaluate only information available at the time.",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "visual_preset": "blueprint"
+  },
+  "lanes": [
+    {
+      "id": "pricing",
+      "label": "Pricing"
+    },
+    {
+      "id": "capture",
+      "label": "Collection"
+    },
+    {
+      "id": "study",
+      "label": "History"
+    }
+  ],
+  "mainPath": [
+    "book",
+    "base",
+    "save",
+    "view"
+  ],
+  "nodes": [
+    {
+      "id": "cash",
+      "lane": "pricing",
+      "col": 0,
+      "width": 210,
+      "type": "external",
+      "label": "Cash dividends",
+      "sublabel": "Source and known date"
+    },
+    {
+      "id": "tree",
+      "lane": "pricing",
+      "col": 1,
+      "width": 210,
+      "type": "backend",
+      "label": "American tree",
+      "sublabel": "Reprice each side"
+    },
+    {
+      "id": "compare",
+      "lane": "pricing",
+      "col": 2,
+      "width": 210,
+      "type": "backend",
+      "label": "Matched comparison",
+      "sublabel": "Delta and coverage"
+    },
+    {
+      "id": "book",
+      "lane": "capture",
+      "col": 0,
+      "width": 210,
+      "type": "external",
+      "label": "SPY options",
+      "sublabel": "Rates and timestamps"
+    },
+    {
+      "id": "base",
+      "lane": "capture",
+      "col": 1,
+      "width": 210,
+      "type": "backend",
+      "label": "Baseline GEX",
+      "sublabel": "Existing quality gates"
+    },
+    {
+      "id": "save",
+      "lane": "capture",
+      "col": 2,
+      "width": 210,
+      "type": "database",
+      "label": "Atomic write",
+      "sublabel": "Latest and history"
+    },
+    {
+      "id": "view",
+      "lane": "capture",
+      "col": 3,
+      "width": 210,
+      "type": "frontend",
+      "label": "Radar detail",
+      "sublabel": "Estimates and counts"
+    },
+    {
+      "id": "pair",
+      "lane": "study",
+      "col": 2,
+      "width": 210,
+      "type": "backend",
+      "label": "Adjacent sessions",
+      "sublabel": "Same source and time"
+    },
+    {
+      "id": "result",
+      "lane": "study",
+      "col": 3,
+      "width": 210,
+      "type": "frontend",
+      "label": "Move comparison",
+      "sublabel": "Flag sparse samples"
+    }
+  ],
+  "edges": [
+    {
+      "id": "step0",
+      "from": "cash",
+      "to": "tree"
+    },
+    {
+      "id": "step1",
+      "from": "base",
+      "to": "tree"
+    },
+    {
+      "id": "step2",
+      "from": "tree",
+      "to": "compare"
+    },
+    {
+      "id": "step3",
+      "from": "compare",
+      "to": "save"
+    },
+    {
+      "id": "step4",
+      "from": "book",
+      "to": "base"
+    },
+    {
+      "id": "step5",
+      "from": "base",
+      "to": "save"
+    },
+    {
+      "id": "step6",
+      "from": "save",
+      "to": "view"
+    },
+    {
+      "id": "step7",
+      "from": "save",
+      "to": "pair"
+    },
+    {
+      "id": "step8",
+      "from": "pair",
+      "to": "result"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Independent sampling",
+      "items": [
+        "One rank per eligible symbol",
+        "Show coverage and history progress"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "SPY exposure",
+      "items": [
+        "USD exposure per 1% move",
+        "Show a flip price only if found"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Missing data",
+      "items": [
+        "Flag each unavailable metric",
+        "Distinguish missing data from zero"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,203 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "前端"
+        },
+        "backend": {
+          "label": "后端计算"
+        },
+        "database": {
+          "label": "数据快照"
+        },
+        "external": {
+          "label": "行情源"
+        }
+      }
+    },
+    "title": "SPY · 美式定价与历史检验",
+    "subtitle": "同一批合约，保留原模型。仅用当时已知的信息做历史检验。",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "visual_preset": "blueprint"
+  },
+  "lanes": [
+    {
+      "id": "pricing",
+      "label": "定价对照"
+    },
+    {
+      "id": "capture",
+      "label": "采集发布"
+    },
+    {
+      "id": "study",
+      "label": "历史检验"
+    }
+  ],
+  "mainPath": [
+    "book",
+    "base",
+    "save",
+    "view"
+  ],
+  "nodes": [
+    {
+      "id": "cash",
+      "lane": "pricing",
+      "col": 0,
+      "width": 210,
+      "type": "external",
+      "label": "现金股息日历",
+      "sublabel": "来源与可知时间"
+    },
+    {
+      "id": "tree",
+      "lane": "pricing",
+      "col": 1,
+      "width": 210,
+      "type": "backend",
+      "label": "美式二叉树",
+      "sublabel": "逐侧反解波动率"
+    },
+    {
+      "id": "compare",
+      "lane": "pricing",
+      "col": 2,
+      "width": 210,
+      "type": "backend",
+      "label": "匹配合约对照",
+      "sublabel": "差额与覆盖率"
+    },
+    {
+      "id": "book",
+      "lane": "capture",
+      "col": 0,
+      "width": 210,
+      "type": "external",
+      "label": "SPY 期权链",
+      "sublabel": "利率与报价时间"
+    },
+    {
+      "id": "base",
+      "lane": "capture",
+      "col": 1,
+      "width": 210,
+      "type": "backend",
+      "label": "保留原始 GEX",
+      "sublabel": "原有质量检查"
+    },
+    {
+      "id": "save",
+      "lane": "capture",
+      "col": 2,
+      "width": 210,
+      "type": "database",
+      "label": "原子写入",
+      "sublabel": "最新值与历史"
+    },
+    {
+      "id": "view",
+      "lane": "capture",
+      "col": 3,
+      "width": 210,
+      "type": "frontend",
+      "label": "雷达详情",
+      "sublabel": "估算与样本数"
+    },
+    {
+      "id": "pair",
+      "lane": "study",
+      "col": 2,
+      "width": 210,
+      "type": "backend",
+      "label": "相邻交易日",
+      "sublabel": "同一来源和时段"
+    },
+    {
+      "id": "result",
+      "lane": "study",
+      "col": 3,
+      "width": 210,
+      "type": "frontend",
+      "label": "分组波动对照",
+      "sublabel": "样本不足时提示"
+    }
+  ],
+  "edges": [
+    {
+      "id": "step0",
+      "from": "cash",
+      "to": "tree"
+    },
+    {
+      "id": "step1",
+      "from": "base",
+      "to": "tree"
+    },
+    {
+      "id": "step2",
+      "from": "tree",
+      "to": "compare"
+    },
+    {
+      "id": "step3",
+      "from": "compare",
+      "to": "save"
+    },
+    {
+      "id": "step4",
+      "from": "book",
+      "to": "base"
+    },
+    {
+      "id": "step5",
+      "from": "base",
+      "to": "save"
+    },
+    {
+      "id": "step6",
+      "from": "save",
+      "to": "view"
+    },
+    {
+      "id": "step7",
+      "from": "save",
+      "to": "pair"
+    },
+    {
+      "id": "step8",
+      "from": "pair",
+      "to": "result"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "独立采样",
+      "items": [
+        "股票池内每个标的只计一次",
+        "展示样本覆盖与历史积累进度"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "SPY 净敞口",
+      "items": [
+        "按标的变动 1% 的美元敞口展示",
+        "仅在找到过零点时展示对应价格"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "数据缺口",
+      "items": [
+        "失效指标单独标记为不可用",
+        "缺失值与真实零值分开显示"
+      ]
+    }
+  ]
+}

@@ -13,14 +13,14 @@ Spec owner: Finacial expert (option wall discussion). Pure computation, no netwo
   long calls / short puts ASSUMPTION, not observed positioning).
 - Exclusions (only when neither side of a strike solves): no valid quote, below the
   F-based no-arbitrage floor, IV unsolved (no root / outside [1%, 500%]). NO 0.25 fallback.
-- Gamma flip: spot +/-20% grid in 0.5% steps, F' = F*S'/S, IV and T held fixed.
+- Gamma flip: bounded adaptive search over spot +/-20%, F' = F*S'/S, IV and T held fixed.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from .market_sessions import session_close
@@ -30,10 +30,15 @@ CONTRACT_MULTIPLIER = 100
 MOVE_PCT = 0.01
 IV_MIN = 0.01
 IV_MAX = 5.0
-T_FLOOR_YEARS = 1.0 / (24.0 * 365.0)
 DEFAULT_EXPIRY_WINDOW_DAYS = 45
 FLIP_RANGE_PCT = 0.20
 FLIP_STEP_PCT = 0.005
+FLIP_EVAL_BUDGET = 4096
+FLIP_LOG_TOL = 4e-15
+FLIP_TAIL_FRACTION = 1e-12
+FLIP_SIGN_FRACTION = 1e-12
+FLIP_RESIDUAL_FRACTION = 1e-9
+FLIP_FEATURE_WIDTHS = 8.0
 ASSUMPTION = "dealer_long_calls_short_puts"
 # Forward sanity band (Finacial expert): reject implied F if F <= 0 or
 # |F / (S e^{rT}) - 1| > BASE + PER_YEAR * T, and fall back to S e^{rT}.
@@ -168,7 +173,7 @@ def year_fraction_to_expiry(expiry: str, now: datetime) -> Optional[float]:
     secs = (close - now).total_seconds()
     if secs <= 0:
         return None  # expired (past the expiry-day NYSE close)
-    return max(secs / (365.0 * 86400.0), T_FLOOR_YEARS)
+    return secs / (365.0 * 86400.0)
 
 
 def _parse_date(val: Any) -> bool:
@@ -222,16 +227,40 @@ def _gex_of(c: GexContract, s: float, r_of: Callable[[float], float], q: float) 
     return sign * g * c.oi * CONTRACT_MULTIPLIER * s * s * MOVE_PCT
 
 
-def _total_gex_at(contracts: Iterable[GexContract], s: float, r_of: Callable[[float], float], q: float) -> float:
-    return sum(_gex_of(c, s, r_of, q) for c in contracts)
+def _attribution(legs: List[Tuple[GexContract, float]], now: datetime, total: float) -> Optional[dict]:
+    """Partition the same signed dollar contributions used for the headline."""
+    if not legs:
+        return None
+    today = (now.astimezone(NY_TZ) if now.tzinfo else now).date()
+    groups = {key: [] for key in ("same_day", "days_1_7", "days_8_45", "excluding_same_day")}
+    for contract, amount in legs:
+        if not contract.expiry:
+            return None
+        day = datetime.strptime(str(contract.expiry)[:10], "%Y-%m-%d").date()
+        days = (day - today).days
+        if not 0 <= days <= DEFAULT_EXPIRY_WINDOW_DAYS:
+            return None
+        key = "same_day" if days == 0 else "days_1_7" if days <= 7 else "days_8_45"
+        groups[key].append(amount)
+        if days:
+            groups["excluding_same_day"].append(amount)
+    gross = math.fsum(abs(amount) for _, amount in legs)
+    return {
+        "buckets": {key: dict(value=math.fsum(values) if values else None, included=len(values))
+                    for key, values in groups.items()},
+        "scenarios": dict(base=total, reverse=-total, long_both=gross, short_both=-gross),
+    }
 
 
-def summarize(contracts: List[GexContract], spot: float, r: Any = 0.0, q: float = 0.0) -> Dict[str, Any]:
+def summarize(contracts: List[GexContract], spot: float, r: Any = 0.0, q: float = 0.0,
+              *, valuation: Optional[datetime] = None) -> Dict[str, Any]:
     r_of = r.get_rate if hasattr(r, "get_rate") else (lambda _t, _r=float(r): _r)
     calls: Dict[float, float] = {}
     puts: Dict[float, float] = {}
+    legs = []
     for c in contracts:
         g = _gex_of(c, spot, r_of, q)
+        legs.append((c, g))
         bucket = calls if c.cp.upper() == "C" else puts
         bucket[c.strike] = bucket.get(c.strike, 0.0) + g
     by_strike = []
@@ -247,33 +276,209 @@ def summarize(contracts: List[GexContract], spot: float, r: Any = 0.0, q: float 
         "spot": spot,
         "by_strike": by_strike,
         "total_gex": round(total, 2),
+        "analysis": _attribution(legs, valuation, round(total, 2)) if valuation else None,
         "call_wall": {"strike": cw, "gex": round(cwv, 2)} if cw is not None else None,
         "put_wall": {"strike": pw, "gex": round(pwv, 2)} if pw is not None else None,
         "gamma_flip": find_gamma_flip(contracts, spot, r_of, q),
     }
 
 
+class _FlipKernel(NamedTuple):
+    center: float
+    width: float
+    net: float
+    gross: float
+
+
+class _FlipSample(NamedTuple):
+    net: float
+    gross: float
+    slope: float
+
+    def sign(self, tail_floor: float) -> int:
+        if self.gross <= tail_floor or abs(self.net) <= self.gross * FLIP_SIGN_FRACTION:
+            return 0
+        return 1 if self.net > 0 else -1
+
+
+class _FlipSearchIncomplete(Exception):
+    pass
+
+
+def _flip_kernels(contracts: Iterable[GexContract], spot: float, r_of: Callable[[float], float],
+                  q: float) -> List[_FlipKernel]:
+    # Gamma GEX divided by its common positive spot and normalization factors is
+    # a signed Gaussian mixture in log(spot / observed spot). Pair identical legs
+    # before multiplication so exact cancellations do not manufacture a sign.
+    inventory: Dict[Tuple[float, float, float], List[int]] = {}
+    for c in contracts:
+        if min(c.strike, c.iv, c.t, c.oi) <= 0:
+            continue
+        width = c.iv * math.sqrt(c.t)
+        if c.fwd_ratio is None:
+            carry = (r_of(c.t) - q) * c.t
+            discount = math.exp(-q * c.t)
+        else:
+            carry = math.log(c.fwd_ratio)
+            rate = c.r if c.r is not None else r_of(c.t)
+            discount = c.fwd_ratio * math.exp(-rate * c.t)
+        center = math.log(c.strike / spot) - carry - width * width / 2
+        amounts = inventory.setdefault((center, width, discount / width), [0, 0])
+        amounts[c.cp.upper() != 'C'] += c.oi
+    return [_FlipKernel(center, width, scale * (calls - puts), scale * (calls + puts))
+            for (center, width, scale), (calls, puts) in inventory.items()]
+
+
+class _FlipSearch:
+    def __init__(self, kernels: List[_FlipKernel], lo: float, hi: float):
+        self.kernels = kernels
+        self.samples: Dict[float, _FlipSample] = {}
+        # Reference the strongest individual gross peak inside the search range.
+        # The tail floor measures exposure support; the local sign floor handles cancellation.
+        self.tail_floor = FLIP_TAIL_FRACTION * max(
+            gross * math.exp(-.5 * ((min(max(center, lo), hi) - center) / width) ** 2)
+            for center, width, _, gross in kernels
+        )
+
+    def sample(self, x: float) -> _FlipSample:
+        if x in self.samples:
+            return self.samples[x]
+        if len(self.samples) >= FLIP_EVAL_BUDGET:
+            raise _FlipSearchIncomplete
+        net, gross, slopes = [], [], []
+        for center, width, weight, total in self.kernels:
+            distance = (x - center) / width
+            shape = math.exp(-.5 * distance * distance)
+            amount = weight * shape
+            net.append(amount)
+            gross.append(total * shape)
+            slopes.append(-amount * distance / width)
+        result = _FlipSample(math.fsum(net), math.fsum(gross), math.fsum(slopes))
+        self.samples[x] = result
+        return result
+
+
+def _refine_flip_mesh(left: float, right: float, features: List[Tuple[float, float, float]]) -> Iterator[float]:
+    nearby = [(start, end, spacing) for start, end, spacing in features
+              if start < right and end > left and right - left > spacing]
+    if not nearby:
+        yield right
+        return
+    if right - left <= FLIP_LOG_TOL:
+        raise _FlipSearchIncomplete
+    middle = (left + right) / 2
+    yield from _refine_flip_mesh(left, middle, nearby)
+    yield from _refine_flip_mesh(middle, right, nearby)
+
+
+def _brent_flip(function: Callable[[float], float], a: float, b: float, fa: float, fb: float) -> float:
+    """Refine a strict sign bracket with inverse quadratic interpolation or bisection."""
+    if abs(fa) < abs(fb):
+        a, b, fa, fb = b, a, fb, fa
+    c, fc, d = a, fa, a
+    bisected = True
+    for _ in range(96):
+        if fb == 0 or abs(b - a) <= FLIP_LOG_TOL:
+            return b
+        if fa != fc and fb != fc:
+            step = (a * (fb / (fa - fb)) * (fc / (fa - fc))
+                    + b * (fa / (fb - fa)) * (fc / (fb - fc))
+                    + c * (fa / (fc - fa)) * (fb / (fc - fb)))
+        else:
+            step = b - (b - a) * (fb / (fb - fa))
+        limit = (3 * a + b) / 4
+        previous = abs(b - c) if bisected else abs(c - d)
+        bisected = (not min(limit, b) < step < max(limit, b)
+                    or abs(step - b) >= previous / 2 or previous <= FLIP_LOG_TOL)
+        if bisected:
+            step = (a + b) / 2
+        value = function(step)
+        if value == 0:
+            return step
+        d, c, fc = c, b, fb
+        if (fa > 0) != (value > 0):
+            b, fb = step, value
+        else:
+            a, fa = step, value
+        if abs(fa) < abs(fb):
+            a, b, fa, fb = b, a, fb, fa
+    raise _FlipSearchIncomplete
+
+
+def _flip_probe_points(search: _FlipSearch, coarse: List[float]) -> List[float]:
+    features = [(center - FLIP_FEATURE_WIDTHS * width, center + FLIP_FEATURE_WIDTHS * width, width / 2)
+                for center, width, net, _ in search.kernels if net != 0]
+    points = [coarse[0]]
+    search.sample(coarse[0])
+    for left, right in zip(coarse, coarse[1:]):
+        for point in _refine_flip_mesh(left, right, features):
+            search.sample(point)
+            points.append(point)
+    # Separate close crossings when a lobe has the same sign at both mesh ends.
+    extrema = []
+    for left, right in zip(points, points[1:]):
+        a, b = search.sample(left), search.sample(right)
+        if (a.sign(search.tail_floor) == b.sign(search.tail_floor)
+                and max(a.gross, b.gross) > search.tail_floor
+                and min(a.slope, b.slope) < 0 < max(a.slope, b.slope)):
+            extrema.append(_brent_flip(lambda x: search.sample(x).slope, left, right, a.slope, b.slope))
+    return sorted(points + extrema)
+
+
+def _validate_flip(search: _FlipSearch, root: float, left: float, right: float, right_sign: int) -> bool:
+    at_root = search.sample(root)
+    if at_root.gross <= search.tail_floor:
+        return False
+    if abs(at_root.net) > FLIP_RESIDUAL_FRACTION * at_root.gross:
+        raise _FlipSearchIncomplete
+    for edge, expected in ((left, -right_sign), (right, right_sign)):
+        for power in range(7, -1, -1):
+            sign = search.sample(root + (edge - root) / (2 ** power)).sign(search.tail_floor)
+            if sign:
+                break
+        if sign != expected:
+            raise _FlipSearchIncomplete
+    return True
+
+
 def find_gamma_flip(contracts: List[GexContract], spot: float, r_of: Callable[[float], float], q: float) -> Dict[str, Any]:
-    if not contracts or spot <= 0:
-        return {"status": "no_data", "price": None, "grid_sign": None}
-    n = int(round(FLIP_RANGE_PCT / FLIP_STEP_PCT))
-    grid = [spot * (1.0 + i * FLIP_STEP_PCT) for i in range(-n, n + 1)]
-    vals = [_total_gex_at(contracts, s, r_of, q) for s in grid]
-    zeros: List[float] = []
-    for i in range(len(grid) - 1):
-        a, b = vals[i], vals[i + 1]
-        if a < 0 <= b:
-            zeros.append(grid[i] + (grid[i + 1] - grid[i]) * (-a) / (b - a))
-    if zeros:
-        price = min(zeros, key=lambda z: abs(z - spot))
-        return {"status": "found", "price": round(price, 4), "grid_sign": "crosses_neg_to_pos"}
-    if all(v >= 0 for v in vals):
-        sign = "all_positive"
-    elif all(v <= 0 for v in vals):
-        sign = "all_negative"
-    else:
-        sign = "pos_to_neg_only"
-    return {"status": "no_neg_to_pos", "price": None, "grid_sign": sign}
+    """Find material sign changes within the search range and select the nearest upward crossing."""
+    result: Dict[str, Any] = {"status": "no_data", "price": None, "grid_sign": None, "crossings": []}
+    if not math.isfinite(spot) or spot <= 0:
+        return result
+    kernels = _flip_kernels(contracts, spot, r_of, q)
+    if not kernels:
+        return result
+    steps = round(FLIP_RANGE_PCT / FLIP_STEP_PCT)
+    coarse = [math.log1p(i * FLIP_STEP_PCT) for i in range(-steps, steps + 1)]
+    search = _FlipSearch(kernels, coarse[0], coarse[-1])
+    crossings = result['crossings']
+    previous = None
+    signs = set()
+    try:
+        for x in _flip_probe_points(search, coarse):
+            sample = search.sample(x)
+            sign = sample.sign(search.tail_floor)
+            if not sign:
+                continue
+            signs.add(sign)
+            if previous and previous[2] != sign:
+                left, net, _ = previous
+                root = _brent_flip(lambda pos: search.sample(pos).net, left, x, net, sample.net)
+                if _validate_flip(search, root, left, x, sign):
+                    crossings.append({"price": spot * math.exp(root),
+                                      "direction": "neg_to_pos" if sign > 0 else "pos_to_neg"})
+            previous = (x, sample.net, sign)
+    except _FlipSearchIncomplete:
+        result['status'] = 'search_incomplete'
+        return result
+    upward = [row['price'] for row in crossings if row['direction'] == 'neg_to_pos']
+    if upward:
+        price = min(upward, key=lambda p: abs(p - spot))
+        return dict(result, status="found", price=round(price, 4) or price, grid_sign="crosses_neg_to_pos")
+    signs_to_label = {(): "all_zero", (1,): "all_positive", (-1,): "all_negative", (-1, 1): "mixed"}
+    grid_sign = "pos_to_neg_only" if crossings else signs_to_label[tuple(sorted(signs))]
+    return dict(result, status="no_neg_to_pos", grid_sign=grid_sign)
 
 
 EXCLUSION_KEYS = ("no_valid_quote", "below_no_arb_floor", "iv_unsolved")
@@ -296,9 +501,9 @@ def _evaluate(rows: List[Any], spot: float, now: Optional[datetime], r: Any, exp
                 dte = float(rw.dte)
             except (TypeError, ValueError):
                 continue
-            if not math.isfinite(dte) or dte < 0 or dte > DEFAULT_EXPIRY_WINDOW_DAYS:
+            if not math.isfinite(dte) or dte <= 0 or dte > DEFAULT_EXPIRY_WINDOW_DAYS:
                 continue
-            key, t = ("dte", dte), max(dte / 365.0, T_FLOOR_YEARS)
+            key, t = ("dte", dte), dte / 365.0
         else:
             if expiry and exp != expiry:
                 continue
@@ -368,6 +573,15 @@ def excluded_contracts(rows: List[Any], spot: float, now: Optional[datetime] = N
     return _evaluate(rows, spot, now, r, expiry)["excluded"]
 
 
+def solved_legs(rows, spot, now, rates):
+    """Return baseline contract, signed dollar exposure and signed gamma multiplier."""
+    contracts = _evaluate(rows, spot, now, rates, None)["contracts"]
+    return {(c.expiry, c.strike, c.cp): (
+        c, _gex_of(c, spot, rates.get_rate, 0.0),
+        (1 if c.cp == "C" else -1) * c.oi * CONTRACT_MULTIPLIER * spot * spot * MOVE_PCT,
+    ) for c in contracts}
+
+
 def included_keys(rows: List[Any], spot: float, now: Optional[datetime] = None, r: Any = None,
                   expiry: Optional[str] = None) -> set:
     return {(c.expiry, c.strike, c.cp) for c in _evaluate(rows, spot, now, r, expiry)["contracts"]}
@@ -383,7 +597,7 @@ def compute_gex(rows: List[Any], spot: float, now: Optional[datetime] = None, r:
     """
     ev = _evaluate(rows, spot, now, r, expiry)
     expiries = ev["expiries"]
-    out = summarize(ev["contracts"], spot, ev["rates"], 0.0)
+    out = summarize(ev["contracts"], spot, ev["rates"], 0.0, valuation=now)
     out.update({
         "counts": ev["counts"],
         "included_sides": sorted({contract.cp for contract in ev["contracts"]}),

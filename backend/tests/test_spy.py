@@ -8,6 +8,7 @@ from unittest.mock import patch
 from radar.core.gex import compute_gex, year_fraction_to_expiry
 from radar.core.rates import DEFAULT_RATE_CURVE, RateCurve
 from radar.data.spy import read_chain, calculate, collect
+from radar.demo import example
 
 
 class SpyTests(unittest.TestCase):
@@ -18,13 +19,34 @@ class SpyTests(unittest.TestCase):
                              r=RateCurve(dict(DEFAULT_RATE_CURVE)))
         self.assertEqual(result['total_gex'], 3037297012.56)
         self.assertEqual(result['counts'], dict(included=3257, no_valid_quote=32, below_no_arb_floor=25, iv_unsolved=0))
-        self.assertEqual(result['gamma_flip']['price'], 776.3522)
+        # Independent Black-76 replay with Brent refinement gives 776.358009468594.
+        self.assertEqual(result['gamma_flip']['price'], 776.3580)
+        self.assertEqual(example()['metrics']['flip']['value'], round(result['gamma_flip']['price'], 2))
         self.assertEqual(result['forward_fallback_expiries'], [])
         self.assertEqual(result['expiry_scope']['count'], 14)
         self.assertEqual(result['unit'], 'usd_per_1pct_move')
 
     def test_expiry_close(self):
         self.assertIsNone(year_fraction_to_expiry('2026-11-27', datetime(2026,11,27,18,tzinfo=timezone.utc)))
+
+    def test_expiry_uses_remaining_seconds_at_regular_and_early_close(self):
+        for timestamp in ('2026-11-25T20:55:00+00:00', '2026-11-27T17:59:59+00:00'):
+            now = datetime.fromisoformat(timestamp)
+            seconds = 300 if now.day == 25 else 1
+            with self.subTest(now=now):
+                self.assertEqual(year_fraction_to_expiry(timestamp[:10], now), seconds / 31536000)
+
+    def test_undated_dte_requires_positive_duration(self):
+        now = datetime.fromisoformat('2026-11-27T17:55:00+00:00')
+        calls = dict(strike=100, cp='C', bid=.02, ask=.03, open_interest=100)
+        missing_clock = compute_gex([SimpleNamespace(**calls, dte=0)], 100, now, 0.0)
+        explicit_duration = compute_gex([SimpleNamespace(**calls, dte=300 / 86400)], 100, now, 0.0)
+        dated = compute_gex([SimpleNamespace(**calls, expiry='2026-11-27')], 100, now, 0.0)
+        self.assertEqual(missing_clock['counts']['included'], 0)
+        self.assertEqual(missing_clock['gamma_flip']['status'], 'no_data')
+        self.assertEqual(explicit_duration['counts']['included'], 1)
+        self.assertGreater(explicit_duration['total_gex'], 0)
+        self.assertEqual(explicit_duration['total_gex'], dated['total_gex'])
 
     def setUp(self):
         self.now = datetime.fromisoformat('2026-10-09T19:00:00+00:00')

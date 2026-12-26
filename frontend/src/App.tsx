@@ -33,8 +33,103 @@ function formatted(key:Name,value:number|null,lang:Language){
 }
 
 function Tag({reading,lang}:{reading:Reading,lang:Language}){
-  const label=message(lang,reading.regime) || packs[lang][reading.status];
-  return <span className={'tag '+reading.status} title={label}>{label}</span>;
+  const uncertain=reading.coverageLimited || (reading.quoteTimeUnknown && !reading.regime);
+  const model=reading.modelRegime ? message(lang,reading.modelRegime) : null;
+  const label=(model ? packs[lang].modelEstimate+' · '+model : null)
+    || (reading.status==='fresh' && !uncertain ? message(lang,reading.regime) : null)
+    || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? packs[lang].estimated : packs[lang][reading.status]);
+  const estimate=!model && reading.quality==='estimated' && label!==packs[lang].estimated ? ' · '+packs[lang].estimated : '';
+  const style=reading.status==='fresh' && (reading.quality==='estimated' || uncertain || reading.quoteTimeUnknown)
+    ? 'estimated' : reading.status;
+  return <span className={'tag '+style} title={label+estimate}>{label}{estimate}</span>;
+}
+
+function GammaEvidence({reading:m,lang,detail=false}:{reading:Reading,lang:Language,detail?:boolean}){
+  const t=packs[lang];
+  const atm=m.atmKnown!==undefined && m.atmTotal!==undefined && m.atmUsable!==undefined;
+  const counts=(n:number)=>n.toLocaleString(lang);
+  return <>
+    {atm && <div>{t.atmCoverage} {counts(m.atmUsable!)} / {counts(m.atmKnown!)} / {counts(m.atmTotal!)}</div>}
+    {m.coverageLimited && <div>{t.limitedCoverage}</div>}
+    {m.quoteTimeUnknown && <div>{t.unknownQuoteTime}</div>}
+    {!!m.oiEmptyExpiries?.length && <div>{t.emptyExpiries} {m.oiEmptyExpiries.join(', ')}</div>}
+    {detail && m.sourceAsOf && <div>{t.underlyingDate} {dateLabel(m.sourceAsOf,lang)}</div>}
+    {detail && !!m.atmByExpiry?.length && <div>
+      <h3>{t.atmByExpiry}</h3>
+      {m.atmByExpiry.map(e=><div key={e.expiry}>{e.expiry} · {counts(e.usable)} / {counts(e.known)} / {counts(e.total)}</div>)}
+    </div>}
+    {detail && !!m.crossings?.length && <div>
+      <h3>{t.crossings}</h3>
+      {m.crossings.map((c,i)=><div key={i}>{formatted('flip',c.price,lang)} · {c.direction==='neg_to_pos'?t.negToPos:t.posToNeg}</div>)}
+    </div>}
+  </>;
+}
+
+function GexDiagnostics({reading,lang}:{reading:Reading,lang:Language}){
+  const a=reading.analysis, t=packs[lang];
+  if(!a) return null;
+  const buckets=[
+    [t.sameDay,a.buckets.same_day],[t.days1to7,a.buckets.days_1_7],
+    [t.days8to45,a.buckets.days_8_45],[t.excludingSameDay,a.buckets.excluding_same_day],
+  ] as const;
+  const scenarios=[
+    [t.basePosition,a.scenarios.base],[t.reversePosition,a.scenarios.reverse],
+    [t.longBoth,a.scenarios.long_both],[t.shortBoth,a.scenarios.short_both],
+  ] as const;
+  return <section className="gexAnalysis">
+    <h3>{t.expiryAnalysis}</h3>
+    <p>{t.expiryBasis}</p>
+    <dl>{buckets.map(([label,b])=><div key={label}>
+      <dt>{label}</dt><dd>{formatted('gex',b.value,lang)} · {b.included.toLocaleString(lang)} {t.sides}</dd>
+    </div>)}</dl>
+    <h3>{t.hypotheticalPositions}</h3>
+    <p>{t.scenarioBasis}</p>
+    <dl>{scenarios.map(([label,value])=><div key={label}>
+      <dt>{label}</dt><dd>{formatted('gex',value,lang)}</dd>
+    </div>)}</dl>
+  </section>;
+}
+
+function GexResearch({snapshot,lang}:{snapshot:Snapshot,lang:Language}){
+  const t=packs[lang], reading=snapshot.metrics.gex, a=reading.american, study=snapshot.study;
+  const number=(n:number)=>n.toLocaleString(lang);
+  const percent=(n:number|null)=>n===null?'—':n.toLocaleString(lang,{maximumFractionDigits:2})+'%';
+  const reasons=(values:Record<string,number>)=>Object.entries(values).map(([key,n])=>
+    <div key={key}>{message(lang,'reason_'+key) || key.replaceAll('_',' ')} · {number(n)}</div>);
+  const comparisonStatus={no_calendar:t.noCalendar,invalid_calendar:t.invalidCalendar,
+    no_matches:t.noMatches,unavailable:t.unavailable};
+  return <>
+    {a && <section className="gexAnalysis">
+      <h3>{t.americanComparison}</h3>
+      {a.status==='available' ? <>
+        <p>{t.matchedSample} · {number(a.matched)} / {number(a.total)}</p>
+        <p>{t.matchedOnly}</p>
+        {(reading.quality==='estimated' || reading.quoteTimeUnknown || reading.coverageLimited) && <p>{t.estimated}</p>}
+        <dl>
+          <div><dt>Black-76</dt><dd>{formatted('gex',a.black76,lang)}</dd></div>
+          <div><dt>{t.americanModel}</dt><dd>{formatted('gex',a.american,lang)}</dd></div>
+          <div><dt>{t.modelDifference}</dt><dd>{formatted('gex',a.difference,lang)}</dd></div>
+        </dl>
+      </> : <p>{comparisonStatus[a.status]}</p>}
+      {a.source && <p>{t.source} · {a.source}</p>}
+      {!!Object.keys(a.excluded).length && <div className="researchReasons"><p>{t.exclusions}</p>{reasons(a.excluded)}</div>}
+    </section>}
+    <section className="gexAnalysis">
+      <h3>{t.prospectiveStudy}</h3>
+      <p>{t.studyBasis}</p>
+      <p>{t.studyObservations} · {number(study?.observations??0)}</p>
+      {!study?.groups.length && <p>{t.noStudyGroups}</p>}
+      {study?.groups.map((g,i)=><div className="studyGroup" key={g.source+'-'+g.method+'-'+i}>
+        <strong>{g.source} · {g.method}</strong>
+        <dl>
+          <div><dt>{t.positivePairs}</dt><dd>{number(g.positive)} / 30 · {percent(g.positive_median_pct)}</dd></div>
+          <div><dt>{t.negativePairs}</dt><dd>{number(g.negative)} / 30 · {percent(g.negative_median_pct)}</dd></div>
+          <div><dt>{t.missingOutcomes}</dt><dd>{number(g.missing)}</dd></div>
+        </dl>
+      </div>)}
+      {study && !!Object.keys(study.excluded).length && <div className="researchReasons"><p>{t.exclusions}</p>{reasons(study.excluded)}</div>}
+    </section>
+  </>;
 }
 
 function ScopeGraphic(){
@@ -93,9 +188,17 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
       <h2 id="detail-title">{t[name]}</h2>
       <div className="detailValue"><strong>{formatted(name,m.value,lang)}</strong><Tag lang={lang} reading={m}/></div>
       <p>{t[(name+'Help') as `${Name}Help`]}</p>
+      {name==='gex' && <GexDiagnostics reading={m} lang={lang}/>}
+      {name==='gex' && <GexResearch snapshot={snapshot} lang={lang}/>}
+      {(name==='gex'||name==='flip') && <div className="gammaEvidence"><GammaEvidence reading={m} lang={lang} detail/></div>}
+      {(m.forwardFallbackCount??0)>0 && <p>{message(lang,'forward_fallback')} ({m.forwardFallbackCount})</p>}
       <dl>
         <dt>{t.source}</dt><dd>{(name==='breadth' && snapshot.pool.breadthSource) || m.source || '—'}</dd>
-        <dt>{t.observed}</dt><dd>{dateLabel(m.observed_at,lang)}</dd>
+        <dt>{t.observed}</dt><dd>{m.quality==='estimated' && !m.observed_at ? t.unknown : dateLabel(m.observed_at,lang)}</dd>
+        {m.quality==='estimated' && <>
+          <dt>{t.retrieved}</dt><dd>{dateLabel(m.fetchedAt??null,lang)}</dd>
+          <dt>{t.oiCoverage}</dt><dd>{(m.oiKnown??0).toLocaleString(lang)} / {(m.oiTotal??0).toLocaleString(lang)}</dd>
+        </>}
         {m.rateAsOf && <><dt>{t.rateAsOf}</dt><dd>{dateLabel(m.rateAsOf,lang)}</dd></>}
         {(name==='ivr'||name==='breadth') && snapshot.pool.version &&
           <><dt>{t.revision}</dt><dd>{snapshot.pool.version}</dd></>}
@@ -112,10 +215,32 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
   </dialog>;
 }
 
+function Collection({snapshot,lang}:Props){
+  const t=packs[lang], c=snapshot.collector;
+  const counts={fresh:0,stale:0,unavailable:0};
+  let estimates=0;
+  for(const m of Object.values(snapshot.metrics)){
+    counts[m.status]++;
+    if(m.status==='fresh' && (m.quality==='estimated'||m.coverageLimited||m.quoteTimeUnknown)) estimates++;
+  }
+  return <div className="collection" role="status">
+    {snapshot.mode==='live' ? <>
+      <strong className={c.status==='stopped'||c.status==='unknown'?'caution':''}>{t[`collector_${c.status}`]}</strong>
+      <span>{t.lastCompleted} · {dateLabel(c.lastCompletedAt,lang)}</span>
+      {c.overdue && <strong className="caution">{t.overdue}</strong>}
+    </> : <strong>{t[snapshot.mode]}</strong>}
+    <span>{t.fresh} {counts.fresh}{estimates>0 && ` (${t.includesEstimate} ${estimates})`}</span>
+    <span>{t.stale} {counts.stale}</span>
+    <span>{t.unavailable} {counts.unavailable}</span>
+    {counts.stale>0 && <strong className="caution">{t.staleWarning}</strong>}
+  </div>;
+}
+
 export function Dashboard({snapshot,lang}:Props){
   const [selected,select]=useState<Name|null>(null);
   const t=packs[lang], {gex,flip}=snapshot.metrics;
   return <>
+    <Collection snapshot={snapshot} lang={lang}/>
     <div className="highlights">
       <section className="gamma">
         <ScopeGraphic/>
@@ -126,12 +251,18 @@ export function Dashboard({snapshot,lang}:Props){
         </button>
         <button className="flip" data-metric="flip" onClick={()=>select('flip')}>
           {t.flip} <strong>{formatted('flip',flip.value,lang)}</strong>
-          {flip.status!=='fresh' && <Tag reading={flip} lang={lang}/>}<ArrowUpRight size={14}/>
+          {(flip.status!=='fresh'||flip.quality==='estimated') && <Tag reading={flip} lang={lang}/>}<ArrowUpRight size={14}/>
         </button>
         <div className="gammaNote">
           {gex.spot!==null && gex.included>0 &&
             <div className="evidence">{t.spot} {formatted('flip',gex.spot,lang)} · {t.contracts} {gex.included.toLocaleString(lang)}</div>}
-          {t.gammaNote}
+          {gex.quality==='estimated' ? <>
+            <div>{t.oiCoverage} {(gex.oiKnown??0).toLocaleString(lang)} / {(gex.oiTotal??0).toLocaleString(lang)}</div>
+            <div>{t.retrieved} {dateLabel(gex.fetchedAt??null,lang)}</div>
+          </> : t.gammaNote}
+          <GammaEvidence reading={gex} lang={lang}/>
+          {flip.value===null && flip.reason && <div>{message(lang,flip.reason) || t.unverified}</div>}
+          {(gex.forwardFallbackCount??0)>0 && <div>{message(lang,'forward_fallback')} ({gex.forwardFallbackCount})</div>}
           {gex.reason && <div>{message(lang,gex.reason) || t.unverified}</div>}
         </div>
       </section>

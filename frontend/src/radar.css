@@ -87,7 +87,9 @@ dialog::backdrop { background:#051f2680; backdrop-filter:blur(3px) }
 article { padding: 23px 26px 27px }
 .detailHead { margin-bottom:12px }
 .detailHead button { display:grid; place-items:center; width:32px; height:32px; border-radius:50%; background:#eff3f3 }
-.detailValue { font-size:30px; margin:5px 0 12px }
+.detailValue { font-size:30px; margin:5px 0 12px; flex-wrap:wrap; overflow-wrap:anywhere }
+.detailValue > * { min-width:0; max-width:100% }
+.gammaEvidence { overflow-wrap:anywhere }
 article p { line-height:1.8; color:#405e61 }
 .evidence { color: #e8f9f4; margin-bottom:4px }
 .poolReason { margin-top:-8px; color:#8e5009 }
@@ -95,7 +97,8 @@ article h3 { padding: 20px 0 9px; font-size:14px }
 .yields { display:grid; grid-template-columns:repeat(auto-fit,minmax(68px,1fr)); gap:6px }
 .yields div { display:grid; text-align:center; background:#eff6f4; padding:8px 0; border-radius:6px }
 .yields strong { font-size:13px }
-dl { margin:20px 0 0; border-top:1px solid var(--border); padding-top:16px; display:grid; grid-template-columns:auto 1fr; gap:10px; font-size:13px }
+dl { margin:20px 0 0; border-top:1px solid var(--border); padding-top:16px; display:grid; grid-template-columns:minmax(0,auto) minmax(0,1fr); gap:10px; font-size:13px }
+dt { overflow-wrap:anywhere }
 dt { color:var(--sub) }
 dd { text-align:right; overflow-wrap:anywhere }
 @media(max-width:1040px) {
@@ -144,3 +147,20 @@ dd { text-align:right; overflow-wrap:anywhere }
   .brand { font-size:16px }
   .scope { opacity:.48 }
 }
+
+.gexAnalysis { margin:16px 0; padding:12px 0; border:0; border-radius:0; box-shadow:none; border-block:1px solid #dce6e5; }
+.gexAnalysis h3 { margin:8px 0 4px; }
+.gexAnalysis p { margin:4px 0 8px; font-size:12px; }
+.gexAnalysis dl { display:block; margin:0 0 12px; }
+.gexAnalysis dl > div { display:flex; justify-content:space-between; gap:8px 14px; flex-wrap:wrap; padding:5px 0; }
+.gexAnalysis dd { margin:0; text-align:right; overflow-wrap:anywhere; }
+
+.collection {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px;
+  margin-bottom: 14px; font-size: 13px; color: var(--sub);
+}
+.collection .caution { color: #934600 }
+.studyGroup { margin:12px 0; padding:10px 0; border-top:1px solid #dce6e5; overflow-wrap:anywhere; }
+.studyGroup strong { font-size:13px; }
+.researchReasons { font-size:12px; overflow-wrap:anywhere; }
+dialog { max-height:90dvh; overflow-y:auto; }

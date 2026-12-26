@@ -1,10 +1,15 @@
 """Public projection of the latest complete publication, with freshness checked on every read."""
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
-from .core.market_sessions import latest_completed_session_date, is_completed_baseline_fresh, to_ny_time
-from .macro import extreme_fear
-from .demo import ASOF, example
-from .data.store import publish, read
+from .core import study
+from .core.market_sessions import (
+    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close,
+    to_ny_time,
+)
+from .macro import cboe, extreme_fear, markets
+from .demo import example
+from .data.store import collector_status, publish, read
+from .equities.reference import SERIES
 
 KEYS = "rate10 spread vix vix3m ratio pc skew vvix hv20 vrp ivr hy tips move breadth gex flip".split()
 EMPTY_POOL = dict(name="S&P 500", total=0, eligible=0, breadth_count=0, max_days=0,
@@ -15,14 +20,69 @@ def missing(reason="collecting"):
     return dict(value=None, source="", observed_at=None, status="unavailable", reason=reason)
 
 
+def _aware_timestamp(stamp):
+    try:
+        sampled = datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return sampled if sampled.tzinfo is not None else None
+
+
+def _recent_cash_session(sampled, now):
+    if sampled is None or not timedelta(0) <= now - sampled <= timedelta(minutes=45):
+        return False
+    local_sample = to_ny_time(sampled)
+    local_now = to_ny_time(now)
+    day = local_now.date()
+    return (local_sample.date() == day and is_nyse_trading_day(day)
+            and time(9, 30) <= local_sample.time() <= local_now.time() < session_close(day, "cash_regular"))
+
+
+def _current_spy(m, now):
+    estimated = m.get("quality") == "estimated"
+    stamp = _aware_timestamp(m.get("fetched_at") if estimated else m.get("observed_at"))
+    valid = _recent_cash_session(stamp, now)
+    if estimated:
+        underlying = _aware_timestamp(m.get("underlying_timestamp"))
+        table_stamp = _aware_timestamp(m.get("table_timestamp"))
+        valid = (valid and m.get("quote_time_unknown") is True
+                 and m.get("source_asof") == to_ny_time(now).date().isoformat()
+                 and m.get("source_date_conflict") is False
+                 and _recent_cash_session(underlying, now) and underlying <= stamp
+                 and (m.get("table_timestamp") is None
+                      or (_recent_cash_session(table_stamp, now) and table_stamp <= stamp)))
+        m = dict(m, quote_time_unknown=True)
+    if m.get("quote_time_unknown") and "regime" in m:
+        m = dict(m, regime="UNAVAILABLE")
+    search = m.get("search_status") is not None or m.get("reason") == "no_crossing"
+    if m.get("value") is None and not search:
+        return m
+    if not valid or m.get("status") == "stale":
+        reason = m.get("reason") if m.get("status") == "stale" else "stale"
+        stale = dict(m, status="stale", reason=reason, regime="UNAVAILABLE")
+        stale.pop("model_regime", None)
+        stale.pop("crossings", None)
+        return stale
+    if m.get("status") == "fresh" and m.get("coverage_limited") is not False:
+        m = dict(m, coverage_limited=True, regime="UNAVAILABLE")
+        m.pop("model_regime", None)
+    return m
+
+
 def _current(key, m, now):
+    if key in ("gex", "flip"):
+        return _current_spy(m, now)
     if m.get("status") != "fresh" or m.get("value") is None:
         return m
     stamp = m.get("observed_at")
-    if not stamp:
+    if not isinstance(stamp, str) or not stamp:
         return missing("unavailable")
     latest = latest_completed_session_date(now)
-    if len(stamp) == 10:
+    if key == "spread":
+        m = dict(m, regime=markets.spread_regime(m["value"]))
+    if key in ("vix", "vix3m", "ratio") and len(stamp) != 10:
+        valid = cboe.current_quote(now, stamp)
+    elif len(stamp) == 10:
         valid = is_completed_baseline_fresh(stamp, now)
         if key in ("ivr", "breadth", "pc", "vix", "vix3m", "vvix", "ratio", "skew", "vrp", "hv20"):
             valid = valid and stamp == latest
@@ -31,14 +91,12 @@ def _current(key, m, now):
         day = to_ny_time(observed).date().isoformat()
         valid = (observed.tzinfo is not None and timedelta(0) <= now-observed <= timedelta(hours=96)
                  and day in (latest, to_ny_time(now).date().isoformat()))
-        if key in ("gex", "flip"):
-            valid = valid and now-observed <= timedelta(minutes=45)
     return m if valid else dict(m, status="stale", reason="stale", regime="UNAVAILABLE")
 
 
 def equity_update(db, now, summary):
     readings = {}
-    pool = dict(summary)
+    pool = dict(summary, iv_series=SERIES)
     for key in ("ivr", "breadth"):
         value = pool.pop(key)
         if value is None:
@@ -60,10 +118,11 @@ def equity_update(db, now, summary):
 def _curve(state, m):
     rates = state.get("rates", {})
     def spread(short):
-        return round((rates["10Y"] - rates[short])*100, 1) if short in rates else None
+        return round((rates["10Y"] - rates[short])*100, 1) if short in rates and "10Y" in rates else None
     return dict(asof=state.get("rate_asof"), rate_asof=state.get("rate_asof"), rates=rates,
                 is_fallback=m["rate10"]["status"] != "fresh", spread_10y_2y_bps=spread("2Y"),
-                spread_10y_3m_bps=spread("3M"), is_inverted=any((spread(k) or 0) < 0 for k in ("2Y","3M")))
+                spread_10y_3m_bps=spread("3M"), is_inverted=None if spread("2Y") is None else spread("2Y") < 0,
+                is_inverted_10y_3m=None if spread("3M") is None else spread("3M") < 0)
 
 
 def _legacy(state, m):
@@ -99,21 +158,34 @@ def _legacy(state, m):
                      tips_10y_real_rate=val("tips"), tips_real_regime=regime("tips"), tips_fallback=fb("tips"),
                      move_index=val("move"), move_regime=regime("move"), move_fallback=fb("move"),
                      is_fallback=len(dates)<3, asof=min(dates, default=None))
+    weak_coverage = m["gex"].get("coverage_limited") or m["flip"].get("coverage_limited")
+    unknown_time = m["gex"].get("quote_time_unknown") or m["flip"].get("quote_time_unknown")
+    gex_fallback = fb("gex") or bool(weak_coverage or unknown_time)
     breadth = dict(pct_above_50dma=val("breadth"), breadth_regime=regime("breadth"),
                    is_breadth_fallback=fb("breadth"), spy_net_gex_billions=val("gex"),
-                   spy_gamma_regime=regime("gex"), spy_zero_gamma_level=val("flip") if not fb("gex") else None,
-                   is_gex_fallback=fb("gex"))
+                   spy_gamma_regime="UNAVAILABLE" if gex_fallback else regime("gex"),
+                   spy_zero_gamma_level=None if gex_fallback else val("flip"),
+                   is_gex_fallback=gex_fallback,
+                   spy_gex_quality=m["gex"].get("quality"), spy_gex_source=m["gex"]["source"],
+                   spy_gex_fetched_at=m["gex"].get("fetched_at"),
+                   spy_gex_observed_at=m["gex"].get("observed_at"))
     return dict(yield_curve=_curve(state,m), vix_structure=vix, skew_index=skew,
                 extended_macro=dict(tier1_volatility=vol, tier2_liquidity=liquidity, tier3_breadth=breadth))
 
 
 def dashboard(root, now, mode="live"):
-    if mode == "demo":
-        state, now = example(), ASOF
-    else:
-        state = read(root)
+    state = example() if mode == "demo" else read(root, history_at=now)
     default = missing("offline" if mode == "offline" else "collecting")
-    metrics = {k:_current(k, state["metrics"].get(k,default), now) for k in KEYS}
-    return dict(schema_version=2, timestamp=state.get("timestamp"), mode=mode,
-                pool=state.get("pool",EMPTY_POOL), metrics=metrics, **_legacy(state,metrics))
+    metrics = {key: state["metrics"].get(key, default) for key in KEYS}
+    pool = state.get("pool", EMPTY_POOL)
+    if mode != "demo":
+        metrics = {key: _current(key, item, now) for key, item in metrics.items()}
+        if metrics["ratio"]["status"] == "fresh" and not cboe.synchronized(now, metrics["vix"], metrics["vix3m"]):
+            metrics["ratio"] = missing("quote_mismatch")
+        if pool.get("iv_series") != SERIES and (
+                pool.get("eligible") or pool.get("max_days") or metrics["ivr"].get("value") is not None):
+            pool = dict(pool, eligible=0, max_days=0, reason="iv_method_changed")
+            metrics["ivr"] = missing("iv_method_changed")
+    return dict(schema_version=2, study=study.summarize(state.get("observations", []), now, outside=state.get("outside", 0)), timestamp=state.get("timestamp"), mode=mode,
+                collector=collector_status(root, now) if mode == "live" else None, pool=pool, metrics=metrics, **_legacy(state,metrics))
 

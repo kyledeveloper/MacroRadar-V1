@@ -32,6 +32,15 @@ def _read(quote: Any, *names: str) -> Any:
     return None
 
 
+def eligible_atm_quote(spot, strike, bid, ask):
+    if not all(math.isfinite(v) and v > 0 for v in (spot, strike, bid, ask)) or ask < bid:
+        return False
+    distance = abs(strike - spot) / spot
+    spread = (ask - bid) / ((ask + bid) / 2)
+    return (distance <= .05 or math.isclose(distance, .05, rel_tol=1e-12)) and (
+        spread <= .20 or math.isclose(spread, .20, rel_tol=1e-12))
+
+
 def _usable_quote(quote: Any, *, expected_side: str, spot: float, asof: date):
     try:
         strike = float(_read(quote, "strike"))
@@ -47,7 +56,7 @@ def _usable_quote(quote: Any, *, expected_side: str, spot: float, asof: date):
         return None
     if not all(math.isfinite(value) for value in (strike, bid, ask, iv)):
         return None
-    if strike <= 0 or bid <= 0 or ask <= 0 or ask < bid or iv <= 0:
+    if not eligible_atm_quote(spot, strike, bid, ask) or iv <= 0:
         return None
     dte = (expiry - asof).days
     if dte <= 0:

@@ -194,3 +194,54 @@ class EquityTests(unittest.TestCase):
         self.assertEqual(state['max_days'], 0)
         self.assertEqual(state['breadth'], 100)
 
+
+    def test_public_window_is_ascending_at_adapter_and_latest_first_in_breadth(self):
+        prices = list(range(1, 51))
+        with patch.dict(os.environ, {}, clear=True), patch('time.sleep'), \
+                patch('radar.data.daily.closes', return_value=(prices, 'verified feed')) as read:
+            collect(self.db, NOW, RATES, ['AAPL'])
+        read.assert_called_once_with('AAPL', sessions(50)[::-1])
+        pool = summary(self.db, NOW, ['AAPL'])
+        self.assertEqual(pool['breadth'], 100)
+        self.assertEqual(pool['breadth_source'], 'verified feed')
+        self.assertIsNone(pool['ivr'])
+
+    def test_public_failure_preserves_progress_and_stops_a_prolonged_outage(self):
+        first = (list(range(1, 51)), 'verified')
+        symbols = ['A','B','C','D','E']
+        with patch.dict(os.environ, {}, clear=True), patch('time.sleep'), \
+                patch('radar.data.daily.closes', side_effect=[first]+[TimeoutError()]*4) as feed:
+            collect(self.db, NOW, RATES, symbols)
+        self.assertEqual(feed.call_count, 4)
+        state = summary(self.db, NOW, symbols)
+        self.assertEqual(state['breadth_count'], 1)
+        self.assertEqual(state['reason'], 'provider_error')
+        with patch.dict(os.environ, {}, clear=True), patch('time.sleep'), \
+                patch('radar.data.daily.closes', return_value=first) as resumed:
+            collect(self.db, NOW, RATES, symbols)
+        self.assertEqual([c.args[0] for c in resumed.call_args_list], symbols[1:])
+        self.assertEqual(summary(self.db, NOW, symbols)['breadth_count'], 5)
+
+    def test_public_throttling_ends_pass(self):
+        symbols = ['MSFT', 'SPY']
+        with patch.dict(os.environ, {}, clear=True), patch('time.sleep'), \
+                patch('radar.data.daily.closes', side_effect=HTTPError('https://example.org',429,'',{},None)) as feed:
+            collect(self.db, NOW, RATES, symbols)
+        self.assertEqual(feed.call_count, 1)
+        self.assertEqual(summary(self.db, NOW, symbols)['reason'], 'rate_limit')
+
+    def test_atm_limits_before_selection_and_import(self):
+        far = dict(leg(), contract='AAPL261106C00130000')
+        wide = dict(leg(), bid=2.69, ask=3.31)
+        for row in (far, wide):
+            with self.assertRaises(ValueError):
+                solve_reference([row], NOW)
+            with self.assertRaises(ValueError):
+                self.ingest([row])
+        edge = dict(leg(), contract='AAPL261106C00105000', bid=2.7, ask=3.3)
+        self.assertEqual(solve_reference([wide,edge],NOW)['legs'][0]['strike'],105)
+        self.assertEqual(self.ingest([wide,edge]),1)
+        series = self.db.execute("SELECT series FROM equity_iv").fetchone()[0]
+        self.assertNotEqual(series,'alpaca-opra-sip:call30-v1')
+        self.db.execute("UPDATE equity_iv SET series='alpaca-opra-sip:call30-v1'")
+        self.assertEqual(summary(self.db,NOW,['AAPL'])['max_days'],0)

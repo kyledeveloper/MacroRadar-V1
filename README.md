@@ -46,9 +46,9 @@ Open the [local dashboard](http://127.0.0.1:8766/). The loop waits 900 seconds a
 
 ## Data requirements
 
-- **SPY** displays net GEX, regime and zero gamma. Automatic calculation requires Alpaca contract inventory with prior-session open interest, OPRA and SIP. Provide `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` and the corresponding `RADAR_ALPACA_ENV` to the collector only. A trusted export with independent inventory can be supplied through `RADAR_SPY_FILE`. See [SPY requirements and file format](docs/spy.md).
+- **SPY** displays net GEX, regime and zero gamma. Without credentials Nasdaq supplies an explicitly estimated public result with coverage and retrieval time. Configured Alpaca uses contract inventory with prior-session open interest, OPRA and SIP. Provide `APCA_API_KEY_ID`, `APCA_API_SECRET_KEY` and the corresponding `RADAR_ALPACA_ENV` to the collector only. A trusted export with independent inventory can be supplied through `RADAR_SPY_FILE`. See [SPY requirements and file format](docs/spy.md).
 - **Pool** defaults to S&P 500 securities. Automatic IV uses entitled OPRA, SIP and corporate action data. Each security needs at least 90 of up to 252 valid sessions including the latest session, using estimated 30-day ATM call IV in the last five minutes of trading. Median IV Rank and 50-day breadth independently require 80% coverage. Progress displays eligible counts and the longest individual history. Without credentials, public daily prices are still attempted for breadth. See [import format and methodology](docs/equities.md).
-- **Public indicators** use US Treasury, Cboe, FRED and Yahoo Finance. Connectivity, entitlements, timestamps and coverage can limit availability. Live mode never fills gaps with demo values.
+- **Public indicators** use US Treasury, Cboe, FRED and Yahoo Finance. [StockAnalysis verifies missing terminal closes](docs/equities.md). Connectivity, entitlements, timestamps and coverage can limit availability. Live mode never fills gaps with demo values.
 - **Storage** defaults to backend/var. Set the same absolute `RADAR_DATA` for all processes if using another directory. Imports and collection share a single writer lock. Keep backups of local history and raw evidence. Export variables explicitly. Python does not load the [example configuration](.env.example) automatically.
 
 ## Development and tests
@@ -64,3 +64,13 @@ npm run build
 ```
 
 [Implementation plan](implementation_plan.md) · [Source parity](docs/source-baseline.md) · [Verification and reviews](docs/verification.md)
+
+### Collector status and freshness
+
+The page polls every minute. Running and waiting reflect a local process lock. A one-shot job shows stopped after exit. Last completion records a finished pass, even if some feeds failed. Check individual observation times and quality flags. A pass over 30 minutes or a wait over one minute past schedule triggers a warning. Historical imports leave completion time unchanged.
+
+Only a negative 10Y minus 2Y spread is inverted. VIX and VIX3M intraday observations must be from today's regular session, at most 30 minutes old and within five minutes of each other. Matching daily closes from the latest completed session are also eligible. The new IV Rank series requires strikes within 5% of spot and spreads within 20% of midpoint. Prior rows remain stored. Reimport raw quotes or accumulate new samples. See [verification](docs/audit-verification.md).
+
+### SPY GEX research
+
+Open SPY net gamma exposure for expiry buckets, the ex-0DTE reading, four positioning scenarios and prospective research. Run the collector to build history. Public Nasdaq estimates are ineligible for strict pairing. For American comparison set `RADAR_SPY_DIVIDENDS` in the collector environment to a verified local cash dividend calendar. See [calendar format, limits and verification](docs/p2-verification.md).

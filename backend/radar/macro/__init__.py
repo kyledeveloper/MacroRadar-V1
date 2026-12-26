@@ -33,7 +33,8 @@ def collect(now: datetime, cache_dir: Path) -> tuple[RateCurve, dict]:
         for key in ("rate10", "spread"):
             metrics[key] = missing("US Treasury")
 
-    for symbol in ("VIX", "VIX3M", "SKEW", "VVIX"):
+    metrics["vix"], metrics["vix3m"] = cboe.volatility_pair(now)
+    for symbol in ("SKEW", "VVIX"):
         metrics[symbol.lower()] = cboe.index(symbol, now)
 
     feeds = {

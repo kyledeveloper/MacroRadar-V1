@@ -4,9 +4,8 @@ import hashlib
 from itertools import groupby
 import json
 
-from .reference import FEED, METHOD, FIELDS, solve_reference
+from .reference import SERIES, FIELDS, solve_reference
 
-SERIES = f"{FEED}:{METHOD}"
 
 
 def initialize(db):

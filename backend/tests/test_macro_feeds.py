@@ -11,7 +11,7 @@ from unittest.mock import patch
 from radar.macro import collect
 
 
-NOW = datetime(2026, 10, 9, 22, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 9, 20, 15, tzinfo=timezone.utc)
 DATES = ["2026-09-" + str(d) for d in (11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30)]
 DATES += ["2026-10-0" + str(d) for d in (1, 2, 5, 6, 7, 8, 9)]
 
@@ -51,7 +51,7 @@ class Feeds:
             return b"DATE,OPEN,HIGH,LOW,CLOSE\n10/08/2026,23,25,21,22\n10/09/2026,21,22,19,20"
         if "delayed_quotes" in url:
             symbol = url.split("_")[-1].split(".")[0]
-            timestamp = self.quote_dates.get(symbol, "2026-10-09T20:15:00Z")
+            timestamp = self.quote_dates.get(symbol, "2026-10-09T20:00:00Z")
             return encoded({"symbol": "_" + symbol, "data": {
                 "last_trade_time": timestamp, "current_price": self.prices[symbol], "price_change": 0}})
         if "market_statistics" in url:
@@ -193,3 +193,58 @@ class MacroFeeds(unittest.TestCase):
         self.assertIsNone(m["vrp"]["value"])
         self.assertTrue(any("cosd=2026-10-02" in url for url in self.feed.calls))
 
+
+    def test_shared_window_provenance_flows_to_premium(self):
+        prices = [500 * math.exp(i % 2 * .01) for i in range(21)]
+        with patch('radar.data.daily.closes', return_value=(prices, 'verified feed')) as read:
+            _, metrics = collect(NOW, self.directory)
+        read.assert_called_once_with('SPY', [datetime.fromisoformat(d).date() for d in DATES])
+        for name in ('hv20', 'vrp'):
+            self.assertIn('verified feed', metrics[name]['source'])
+            self.assertEqual(metrics[name]['status'], 'fresh')
+
+    def test_spread_classification_uses_only_displayed_10y_minus_2y(self):
+        from radar.macro import markets
+        for two, expected, regime in (("4", 3, "STEEP"), ("4.0301", 0, "STEEP"), ("4.04", -1, "INVERTED")):
+            xml = self.feed("treasury.gov").replace(b"4.2</BC_2", two.encode() + b"</BC_2")
+            xml = xml.replace(b">4</BC_3", b">5</BC_3")
+            with patch("radar.data.http.get", return_value=xml):
+                _, _, spread = markets.rates(NOW)
+            self.assertEqual((spread["value"], spread["regime"]), (expected, regime))
+
+    def test_ratio_rejects_desynchronized_quotes_and_legacy_checkpoint(self):
+        from radar.macro import cboe
+        now = datetime.fromisoformat("2026-10-09T15:55:00-04:00")
+        def leg(ts):
+            return dict(value=20, status="fresh", observed_at=ts)
+        term = leg("2026-10-09T19:54:00Z")
+        cache = self.directory / "vix-regime.json"
+        cache.write_text('{"day":"2026-10-09","regime":"BACKWARDATION"}')
+        for ts in ("2026-10-09T09:31:00-04:00", "2026-10-09T19:48:59Z", "2026-10-09T19:55:01Z",
+                   "2026-10-09T19:54:00", "2026-10-09", "2026-10-08"):
+            self.assertIsNone(cboe.ratio(now, self.directory, leg(ts), term)["value"], ts)
+        result = cboe.ratio(now, self.directory, leg("2026-10-09T15:49:00-04:00"), term)
+        self.assertEqual(result["regime"], "NEUTRAL")
+        self.assertEqual(result["observed_at"], "2026-10-09T15:49:00-04:00")
+
+    def test_quote_session_and_age_limits(self):
+        from radar.macro import cboe
+        for now, stamp, ok in (("10-09T19:55", "10-09T19:25", True), ("10-09T19:55", "10-09T19:24", False),
+                               ("10-09T13:35", "10-09T13:29", False), ("11-27T18:05", "11-27T18:01", False),
+                               ("10-10T14:05", "10-10T14:00", False)):
+            self.assertEqual(cboe.current_quote(datetime.fromisoformat("2026-" + now + "Z"),
+                                                "2026-" + stamp + "Z"), ok)
+
+    def test_misaligned_pair_falls_back_together_or_withholds_ratio(self):
+        now = datetime.fromisoformat("2026-10-09T19:55:00Z")
+        self.feed.quote_dates["VIX3M"] = "2026-10-09T19:54:00Z"
+        for stamp in ("2026-10-09T19:48:00Z", "2026-10-09T13:31:00Z"):
+            self.feed.quote_dates["VIX"] = stamp
+            _, m = collect(now, self.directory)
+            for key in ("vix", "vix3m", "ratio"):
+                self.assertEqual(m[key]["observed_at"], "2026-10-08")
+            self.assertEqual(m["ratio"]["value"], 1)
+        self.feed.missing.add("daily_prices")
+        _, m = collect(now, self.directory)
+        self.assertIsNone(m["ratio"]["value"])
+        self.assertNotEqual(m["vix"]["status"], "fresh")

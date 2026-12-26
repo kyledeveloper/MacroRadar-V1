@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 from radar.core.market_sessions import latest_completed_session_date, to_ny_time
 from radar.core.rates import RateCurve
-from radar.data import http
+from radar.data import daily, http
 from .observations import missing, number, previous_sessions, reading
 
 
@@ -39,6 +39,10 @@ def _treasury(now, table):
     raise ValueError("missing_treasury_date")
 
 
+def spread_regime(value):
+    return "INVERTED" if value < 0 else "STEEP"
+
+
 def rates(now):
     day, fields = _treasury(now, "daily_treasury_yield_curve")
     tenors = {years: number(fields[key], 0, 30) / 100 for key, years in _TENORS.items() if key in fields}
@@ -47,9 +51,8 @@ def rates(now):
     curve = RateCurve(tenors, asof=day, is_frozen=True)
     rate10 = curve.get_rate(10)
     spread = round((rate10 - curve.get_rate(2)) * 10000, 1)
-    inverted = spread < 0 or rate10 < curve.get_rate(.25)
     nominal = reading(now, "US Treasury", day, round(rate10 * 100, 3))
-    slope = reading(now, "US Treasury", day, spread, "INVERTED" if inverted else "STEEP")
+    slope = reading(now, "US Treasury", day, spread, spread_regime(spread))
     if nominal["status"] != "fresh":
         curve = RateCurve(is_fallback=True, asof="", is_frozen=True)
     return curve, nominal, slope
@@ -96,27 +99,18 @@ def move(now):
 
 def volatility(now):
     """Use the same split-adjusted, dividend-unadjusted SPY closes as the scanner."""
-    result = _chart("SPY", "3mo")
     completed = latest_completed_session_date(now)
     days = previous_sessions(date.fromisoformat(completed), 21)
-    closes = result["indicators"]["quote"][0]["close"]
-    history = []
-    for epoch, close in zip(result["timestamp"], closes, strict=True):
-        day = to_ny_time(datetime.fromtimestamp(number(epoch), timezone.utc)).date().isoformat()
-        if days[0] <= day <= completed:
-            history.append((day, number(close, .01)))
-    if [day for day, _ in history] != days:
-        raise ValueError("incomplete_price_history")
-    prices = [price for _, price in history]
+    prices, source = daily.closes("SPY", [date.fromisoformat(d) for d in days])
     returns = [math.log(b / a) for a, b in zip(prices, prices[1:])]
     mean = sum(returns) / len(returns)
     variance = sum((item - mean) ** 2 for item in returns) / (len(returns) - 1)
     hv = number(math.sqrt(variance) * math.sqrt(252.), .01, 1.5)
-    return reading(now, "Yahoo Finance SPY", completed, hv * 100, require_latest=True)
+    return reading(now, source + " SPY", completed, hv * 100, require_latest=True)
 
 
 def premium(now, vix, hv):
-    source = "Cboe VIX / Yahoo Finance SPY"
+    source = "Cboe VIX / " + hv["source"]
     if not all(item["status"] == "fresh" for item in (vix, hv)):
         return missing(source)
     if vix["observed_at"][:10] != hv["observed_at"]:

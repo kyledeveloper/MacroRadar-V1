@@ -4,11 +4,12 @@ import math
 import re
 
 from radar.core.market_sessions import NY_TZ, session_close, is_nyse_trading_day
-from .iv_reference import select_reference_iv
+from .iv_reference import eligible_atm_quote, select_reference_iv
 from .iv_solver import solve_implied_volatility
 
 FEED = "alpaca-opra-sip"
 METHOD = "call30-v1"
+SERIES = f"{FEED}:{METHOD}:atm-v2"
 REQUIRED = 90
 WINDOW = 252
 FIELDS = ("symbol", "session", "contract", "bid", "ask", "quote_at", "close_symbol",
@@ -102,7 +103,7 @@ def solve_reference(rows, now):
     solved = {}
     quotes.sort(key=lambda q: (round(abs(math.log(q["strike"]/spot)), 12), q["strike"]))
     for q in quotes:
-        if q["expiry"] in solved:
+        if q["expiry"] in solved or not eligible_atm_quote(spot, q["strike"], q["bid"], q["ask"]):
             continue
         result = solve_implied_volatility((q["bid"]+q["ask"])/2, spot, q["strike"],
                                           q["days"]/365.25, q["rate"], q["dividend_yield"])

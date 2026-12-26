@@ -46,9 +46,9 @@ python3.12 -m radar collect
 
 ## 数据和限制
 
-- **SPY** 显示净 GEX、正负状态和零伽马价。自动计算需要 Alpaca 合约清单、前一交易日持仓量、OPRA 期权和 SIP 标的行情。请只在采集进程设置 `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY` 和适用的 `RADAR_ALPACA_ENV`。也可用 `RADAR_SPY_FILE` 指向带独立清单的可信快照。[数据要求与文件格式](docs/spy.md)
+- **SPY** 显示净 GEX、正负状态和零伽马价。默认无凭据时通过 Nasdaq 免费链计算延迟估算，显示 OI 覆盖和抓取时间。配置 Alpaca 时使用合约清单、前一交易日持仓量、OPRA 期权和 SIP 标的行情。请只在采集进程设置 `APCA_API_KEY_ID`、`APCA_API_SECRET_KEY` 和适用的 `RADAR_ALPACA_ENV`。也可用 `RADAR_SPY_FILE` 指向带独立清单的可信快照。[数据要求与文件格式](docs/spy.md)
 - **股票池** 默认采集标普 500 成分证券。IV 需要授权的 OPRA、SIP 和公司行动数据，取收盘前 5 分钟内的 30 天平值看涨期权估计。每只证券取含当日最近 252 个有效交易日，至少 90 日。IV Rank 中位数与 50 日广度各需 80% 覆盖率。页面分别显示合格数量和最长历史。没有凭据时仍会尝试公开日线，无法自动积累 IV。[CSV 导入、去重与口径](docs/equities.md)
-- **公开指标** 来自美国财政部、Cboe、FRED 与 Yahoo Finance。网络、授权、时间戳或覆盖不足会影响可用性。演示数据不会填入行情页。
+- **公开指标** 来自美国财政部、Cboe、FRED 与 Yahoo Finance。最后一个收盘价缺失时使用 [StockAnalysis 交叉校验](docs/equities.md)。网络、授权、时间戳或覆盖不足会影响可用性。演示数据不会填入行情页。
 - **存储** 默认写入 backend/var。使用相同的 `RADAR_DATA` 绝对路径可让不同进程共享快照。采集与导入互斥，接口可同时读取。请妥善保存历史库和原始归档。后端直接读环境变量，[配置示例](.env.example) 不会自动加载。
 
 ## 开发与验证
@@ -64,3 +64,13 @@ npm run build
 ```
 
 [实施方案](implementation_plan.md) · [原项目对照](docs/source-baseline.md) · [验证与审查记录](docs/verification.md)
+
+### 采集状态与时效
+
+页面每分钟刷新。运行中和等待中表示本地采集进程持有运行锁。单次采集退出后显示已停止。上次完成只表示采集轮次结束，各指标仍有独立的观测时间和质量标记。运行超过 30 分钟或超过计划时间 1 分钟仍在等待会提示逾期。导入历史不会更新采集完成时间。
+
+10 年减 2 年利差仅在负值时显示倒挂。VIX 与 VIX3M 盘中报价须来自当日常规交易时段、各自不超过 30 分钟且相差不超过 5 分钟。也可同时采用最近已收盘交易日的日线。IV Rank 新序列仅接受行权价偏离现价不超过 5%、买卖价差不超过中价 20% 的样本。旧记录保留，需重新导入原始报价或积累新样本。[验证记录](docs/audit-verification.md)
+
+### SPY GEX 研究
+
+点击 SPY 净伽马敞口查看分期限、去除当日到期、四种持仓情景和前瞻研究。运行采集器才会积累新记录。免费 Nasdaq 估算不进入严格配对。美式对照需在采集进程设置 `RADAR_SPY_DIVIDENDS` 指向可核验的本地现金分红日历。详见[日历格式、样本限制和验证](docs/p2-verification.md)。

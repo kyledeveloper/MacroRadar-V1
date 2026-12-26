@@ -21,7 +21,9 @@ def alpaca_headers():
 def get(url: str, headers: dict | None = None) -> bytes:
     if urlsplit(url).scheme != "https":
         raise ValueError("HTTPS is required")
-    request = Request(url, headers={"User-Agent": "Mozilla/5.0 MacroRadar/1.0"})
+    # FRED CSV accepts urllib's native agent. Keep the other feeds unchanged.
+    fred = urlsplit(url).hostname == "fred.stlouisfed.org"
+    request = Request(url, headers={} if fred else {"User-Agent": "Mozilla/5.0 MacroRadar/1.0"})
     for key, value in (headers or {}).items():
         request.add_unredirected_header(key, value)
     for attempt in range(3):

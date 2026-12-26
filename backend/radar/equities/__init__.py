@@ -1,14 +1,16 @@
 """Independent stock-pool collection. Summary reads never initiate network work."""
 from datetime import date, datetime, timedelta
-import time
+from http.client import HTTPException
 from statistics import median
 from urllib.error import HTTPError
 import json
 import logging
 import sqlite3
+import time
 
 from radar.core.market_sessions import latest_completed_session_date, is_completed_baseline_fresh
 from radar.core.rates import RateCurve
+from radar.data import daily
 from radar.data.http import alpaca_headers
 from . import providers, store
 from .reference import canonical, solve_reference, rank, REQUIRED, WINDOW
@@ -16,7 +18,7 @@ from .store import import_csv
 
 __all__ = ["collect", "summary", "import_csv"]
 logger = logging.getLogger(__name__)
-_FEED_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
+_FEED_ERRORS = (HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
 
 
 def _name(symbols):
@@ -36,7 +38,12 @@ def _stop(exc):
     return None
 
 
+class _PublicOutage(OSError):
+    """Consecutive transport failures after the HTTP layer exhausted retries."""
+
+
 def _breadth(db, symbols, day, headers):
+    failures = 0
     dates = providers.trading_dates(day)
     if headers:
         adjusted = providers.bars(symbols, day, headers, "split")
@@ -47,12 +54,19 @@ def _breadth(db, symbols, day, headers):
                 source = "Alpaca SIP split"
             else:
                 providers.pace()
-                prices = providers.yahoo_closes(symbol, day)
-                source = "Yahoo daily close"
+                ascending, source = daily.closes(symbol, dates[::-1])
+                prices = ascending[::-1]
+            failures = 0
             store.save_breadth(db, symbol, day, prices, source)
         except _FEED_ERRORS as exc:
             if _stop(exc):
                 raise
+            failed = isinstance(exc, (OSError, HTTPException))
+            if isinstance(exc, HTTPError):
+                failed = exc.code >= 500 or exc.code == 408
+            failures = failures + 1 if failed else 0
+            if not headers and failures >= 3:
+                raise _PublicOutage() from exc
             logger.info("No aligned 50-day history for %s (%s)", symbol, type(exc).__name__)
 
 
@@ -102,8 +116,10 @@ def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
         if kind == "calls" and (not rates or rates.is_fallback):
             reason = "rates_unavailable"
             break
-        for offset in range(0, len(pending), 50):
-            batch = pending[offset:offset+50]
+        # Public prices are requested individually. Only Alpaca uses batches.
+        batch_size = 50 if headers else max(1, len(pending))
+        for offset in range(0, len(pending), batch_size):
+            batch = pending[offset:offset+batch_size]
             try:
                 if kind == "prices":
                     _breadth(db, batch, day, headers)
@@ -112,8 +128,8 @@ def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
             except _FEED_ERRORS as exc:
                 reason = _stop(exc) or "provider_error"
                 logger.warning("Equity batch failed (%s)", type(exc).__name__)
-                if _stop(exc):
-                    store.pool_record(db, name, day, pool, now, reason)
+                if _stop(exc) or isinstance(exc, _PublicOutage):
+                    store.pool_record(db, name, day, pool, clock(), reason)
                     return
     store.pool_record(db, name, day, pool, now, reason)
 
