@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, ChevronDown, CircleAlert, Clock3, Globe2, Landmark,
   Layers3, Radar, RefreshCw, ScanLine, X} from 'lucide-react';
 import {packs, message, type Language} from './i18n';
@@ -317,30 +317,55 @@ function preferred():Language{
 export function App(){
   const [lang,setLang]=useState<Language>(preferred);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
-  const [attempt,retry]=useState(0);
   const [busy,setBusy]=useState(true);
+  const [feedback,setFeedback]=useState<'refreshing'|'updated'|'unchanged'|'failed'|null>(null);
+  const request=useRef<{controller:AbortController; timer:ReturnType<typeof setTimeout>}|null>(null);
+  const lastPublished=useRef<string|null>(null);
   const t=packs[lang];
   useEffect(()=>{
     document.documentElement.lang=lang;
     document.title=t.title+' · MacroRadar';
     try{localStorage.setItem('radar.language',lang);}catch{ /* Preference stays in memory. */ }
   },[lang,t]);
-  useEffect(()=>{
-    const ctl=new AbortController();
-    let active=true;
-    const timer=setTimeout(()=>ctl.abort(),15000);
+  const refresh=useCallback((manual=false)=>{
+    // Polls and visibility changes share the same in-flight read.
+    if(request.current) return;
+    const controller=new AbortController();
+    let timeout!:()=>void;
+    const expired=new Promise<never>((_,reject)=>{timeout=()=>reject(new Error('Request timed out'));});
+    const timer=setTimeout(()=>{controller.abort();timeout();},15000);
+    const current={controller,timer};
+    request.current=current;
     setBusy(true);
-    load(ctl.signal).then(s=>{if(active)setSnapshot(s);})
-      .catch(()=>{if(active)setSnapshot(null);})
-      .finally(()=>{clearTimeout(timer);if(active)setBusy(false);});
-    return ()=>{active=false;clearTimeout(timer);ctl.abort();};
-  },[attempt]);
-  useEffect(()=>{
-    const refresh=()=>{if(!document.hidden)retry(n=>n+1);};
-    const timer=setInterval(refresh,60000);
-    document.addEventListener('visibilitychange',refresh);
-    return ()=>{clearInterval(timer);document.removeEventListener('visibilitychange',refresh);};
+    setFeedback(manual?'refreshing':null);
+    Promise.race([load(controller.signal),expired]).then(s=>{
+      if(request.current!==current) return;
+      const previous=lastPublished.current;
+      const newer=!!s.timestamp && (!previous || Date.parse(s.timestamp)>Date.parse(previous));
+      lastPublished.current=s.timestamp;
+      setSnapshot(s);
+      if(manual) setFeedback(newer?'updated':'unchanged');
+    }).catch(()=>{
+      if(request.current!==current) return;
+      setSnapshot(null);
+      if(manual) setFeedback('failed');
+    }).finally(()=>{
+      clearTimeout(timer);
+      if(request.current===current){request.current=null;setBusy(false);}
+    });
   },[]);
+  useEffect(()=>{
+    refresh();
+    const onVisible=()=>{if(!document.hidden)refresh();};
+    const timer=setInterval(onVisible,60000);
+    document.addEventListener('visibilitychange',onVisible);
+    return ()=>{
+      clearInterval(timer);document.removeEventListener('visibilitychange',onVisible);
+      const current=request.current;
+      request.current=null;
+      if(current){clearTimeout(current.timer);current.controller.abort();}
+    };
+  },[refresh]);
   return <>
     <header><div className="wrap">
       <div className="brand"><Radar size={28} strokeWidth={2.2}/>MacroRadar</div>
@@ -349,7 +374,7 @@ export function App(){
           {Object.entries(packs).map(([code,p])=><option key={code} value={code}>{p.self}</option>)}
         </select>
       </label>
-      <button className="refresh" data-refresh disabled={busy} onClick={()=>retry(n=>n+1)}>
+      <button className="refresh" data-refresh disabled={busy} onClick={()=>refresh(true)}>
         <RefreshCw size={15}/>{t.update}
       </button>
     </div></header>
@@ -359,6 +384,9 @@ export function App(){
         {snapshot&&<><span className={'mode '+snapshot.mode}>{t[snapshot.mode]}</span>
           <small>{t.published} · {dateLabel(snapshot.timestamp,lang)}</small></>}
       </div>
+      {feedback&&<p className="refreshStatus" data-refresh-status role="status">
+        {t[('refresh_'+feedback) as 'refresh_refreshing'|'refresh_updated'|'refresh_unchanged'|'refresh_failed']}
+      </p>}
       {snapshot?<Dashboard snapshot={snapshot} lang={lang}/>:
         busy?<div className="blank" role="status"><Radar/>{t.loading}</div>:
         <div className="blank" role="alert"><CircleAlert/>{t.loadingError}</div>}

@@ -177,3 +177,4 @@ dd { text-align:right; overflow-wrap:anywhere }
 .studyGroup strong { font-size:13px; }
 .researchReasons { font-size:12px; overflow-wrap:anywhere; }
 dialog { max-height:90dvh; overflow-y:auto; }
+.refreshStatus { margin: -6px 0 14px; font-size: 13px; color: var(--sub) }
