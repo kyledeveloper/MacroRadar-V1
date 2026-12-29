@@ -219,6 +219,7 @@
   "historyRange": "Observed range in this period",
   "historyEstimate": "End-of-session estimate",
   "historyEmpty": "There are no dated observations in this period.",
+  "historySpyScope": "SPY end-of-day history mainly uses Nasdaq close estimates. Strict OPRA mode records a close only with complete quote evidence at the exact session close; ordinary intraday snapshots do not qualify.",
   "historyDemo": "Demo mode has no live history.",
   "historyLoading": "Loading history…",
   "historyError": "History could not be loaded."

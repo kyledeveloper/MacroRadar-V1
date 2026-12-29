@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import json
 import logging
+from threading import BoundedSemaphore
 
 from . import equities
 from .core.market_sessions import NY_TZ, session_close
@@ -31,7 +32,7 @@ def _price_windows(bars, sessions, width):
             continue
 
 
-def _put_call(root, sessions):
+def _put_call(root, sessions, fetch=_fetch):
     dates = previous_sessions(date.fromisoformat(sessions[0]), 10)[:-1] + sessions
     saved = read_state(root / "feeds" / "put-call.json")
     values = {}
@@ -43,9 +44,9 @@ def _put_call(root, sessions):
                 return number(row["value"], 0.4, 2.5)
             except FEED_ERRORS:
                 pass
-        return _fetch(f"P/C {day}", cboe._report, day)
+        return fetch(f"P/C {day}", cboe._report, day)
 
-    with ThreadPoolExecutor(max_workers=3) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         for day, value in zip(dates, executor.map(report, dates), strict=True):
             if value:
                 values[day] = value
@@ -57,15 +58,22 @@ def _put_call(root, sessions):
 def _public(root, start, sessions):
     series = {}
     years = sorted({int(day[:4]) for day in sessions})
+    limits = {source: BoundedSemaphore(2) for source in ("cboe", "treasury", "fred", "yahoo")}
+
+    def fetch(source, label, call, *args):
+        with limits[source]:
+            return _fetch(label, call, *args)
+
     with ThreadPoolExecutor(max_workers=8) as executor:
-        indices = {symbol: executor.submit(_fetch, symbol, cboe.daily_rows, symbol)
+        indices = {symbol: executor.submit(fetch, "cboe", symbol, cboe.daily_rows, symbol)
                    for symbol in ("VIX", "VIX3M", "SKEW", "VVIX")}
-        treasury = {(table, year): executor.submit(_fetch, table, markets.treasury_year, year, table)
+        treasury = {(table, year): executor.submit(fetch, "treasury", table, markets.treasury_year, year, table)
                     for table in ("daily_treasury_yield_curve", "daily_treasury_real_yield_curve") for year in years}
-        credit = executor.submit(_fetch, "HY OAS", markets.credit_rows, start)
-        move = executor.submit(_fetch, "MOVE", lambda: daily.chart_bars(markets._chart("%5EMOVE", "2y")))
-        spy = executor.submit(_fetch, "SPY", lambda: daily.chart_bars(daily._chart("SPY", "2y")))
-        pc = executor.submit(_put_call, root, sessions)
+        credit = executor.submit(fetch, "fred", "HY OAS", markets.credit_rows, start)
+        move = executor.submit(fetch, "yahoo", "MOVE", lambda: daily.chart_bars(markets._chart("%5EMOVE", "2y")))
+        spy = executor.submit(fetch, "yahoo", "SPY", lambda: daily.chart_bars(daily._chart("SPY", "2y")))
+        pc = executor.submit(_put_call, root, sessions,
+                             lambda label, call, day: fetch("cboe", label, call, day))
 
         for symbol, future in indices.items():
             series[symbol.lower()] = ("Cboe daily close", future.result())

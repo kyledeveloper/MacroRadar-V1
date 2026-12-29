@@ -1,33 +1,19 @@
 """Cboe quotes, dated closing files, and verified market-wide daily P/C ratios."""
 import csv
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 import json
 import re
 
 from radar.core.market_sessions import (
-    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
+    is_completed_baseline_fresh, latest_completed_session_date, to_ny_time,
 )
 from radar.data import http
 from .observations import (
-    FEED_ERRORS, missing, number, previous_sessions, read_state, reading, write_state,
+    FEED_ERRORS, current_quote, missing, number, previous_sessions, read_state, reading, write_state,
 )
 
 
 _BOUNDS = {"VIX": (0.01, 500), "VIX3M": (0.01, 500), "SKEW": (80, 220), "VVIX": (50, 300)}
-
-
-def current_quote(now, stamp):
-    try:
-        quote = datetime.fromisoformat(stamp)
-        if quote.tzinfo is None or now.tzinfo is None:
-            return False
-        local = to_ny_time(quote)
-        day = local.date()
-        return (day == to_ny_time(now).date() and is_nyse_trading_day(day)
-                and time(9, 30) <= local.time() <= session_close(day, "cash_regular")
-                and timedelta(0) <= now - quote <= timedelta(minutes=30))
-    except (TypeError, ValueError, OverflowError):
-        return False
 
 
 def synchronized(now, vix, term):
@@ -82,7 +68,7 @@ def _delayed(symbol, now):
         if "symbol" in row and row["symbol"].lstrip("_^") != symbol:
             raise ValueError("wrong_symbol")
     observed = item.get("last_trade_time") or payload.get("timestamp") or payload["asof"]
-    if symbol in ("VIX", "VIX3M") and not current_quote(now, observed):
+    if not current_quote(now, observed):
         raise ValueError("invalid_quote_time")
     raw = item.get("current_price", item.get("close"))
     change = item.get("price_change", item.get("net_change", item.get("change")))

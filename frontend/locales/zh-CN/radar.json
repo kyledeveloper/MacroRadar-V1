@@ -219,6 +219,7 @@
   "historyRange": "本时段实测区间",
   "historyEstimate": "日终参考估算",
   "historyEmpty": "该时段暂无可用的日终记录。",
+  "historySpyScope": "SPY 日终历史主要来自 Nasdaq 收盘参考估算。严格 OPRA 模式只有具备恰好收盘时刻的完整报价证据才会入库，常规盘中快照不会生成日终记录。",
   "historyDemo": "演示模式不显示实时历史数据。",
   "historyLoading": "正在加载历史数据…",
   "historyError": "无法加载历史数据。"

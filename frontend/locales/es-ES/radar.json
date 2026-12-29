@@ -219,6 +219,7 @@
   "historyRange": "Rango observado en el periodo",
   "historyEstimate": "Estimación al cierre",
   "historyEmpty": "No hay datos de cierre en este periodo.",
+  "historySpyScope": "El historial diario de SPY usa principalmente estimaciones de cierre de Nasdaq. En modo OPRA estricto solo se registra un cierre con cotizaciones completas exactamente al cierre; las capturas intradía habituales no cuentan.",
   "historyDemo": "El modo de demostración no incluye datos históricos reales.",
   "historyLoading": "Cargando historial…",
   "historyError": "No se pudo cargar el historial."

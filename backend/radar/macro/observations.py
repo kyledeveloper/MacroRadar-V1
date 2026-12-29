@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 from radar.core.market_sessions import (
-    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, to_ny_time,
+    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
 )
 
 
@@ -39,6 +39,20 @@ def missing(source, reason="missing_verified_observation"):
                 reason=reason, regime="UNAVAILABLE")
 
 
+def current_quote(now, stamp):
+    try:
+        quote = datetime.fromisoformat(stamp)
+        if quote.tzinfo is None or now.tzinfo is None:
+            return False
+        local = to_ny_time(quote)
+        day = local.date()
+        return (day == to_ny_time(now).date() and is_nyse_trading_day(day)
+                and time(9, 30) <= local.time() <= session_close(day, "cash_regular")
+                and timedelta(0) <= now - quote <= timedelta(minutes=30))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def reading(now, source, observed, value, regime=None, *, require_latest=False, **extra):
     local = to_ny_time(now)
     if len(observed) > 10:
@@ -51,6 +65,8 @@ def reading(now, source, observed, value, regime=None, *, require_latest=False, 
             (day == local.date() and local.time() >= time(9, 30)) or
             day.isoformat() == latest_completed_session_date(now)
         )
+        if require_latest:
+            current = current_quote(now, observed)
         observed = to_ny_time(stamp).isoformat()
     else:
         day = date.fromisoformat(observed)

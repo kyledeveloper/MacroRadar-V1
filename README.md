@@ -49,7 +49,7 @@ When Alpaca OPRA/SIP is configured, the SPY research sample has a separate 15:30
 | `python3.12 -m radar import /path/to/history.csv` | Stop the loop first, then import dated raw observations |
 | `python3.12 -m radar serve --mode offline --static ../frontend/dist` | Read existing snapshots on port 8765 by default |
 
-Each metric detail shows the dashboard’s reference bands or the context to use for comparison, plus 30, 90 or 365 calendar days of EOD history. The SQLite table `metric_eod` uses one row per metric and New York session. Missing sessions stay blank. SPY close estimates carry a separate label. Breadth and IV Rank backfill require dated constituent records and enough underlying evidence.
+Each metric detail shows the dashboard’s reference bands or the context to use for comparison, plus any stored EOD history within 30, 90 or 365 calendar days. The SQLite table `metric_eod` uses one row per metric and New York session; missing sessions stay blank. SPY GEX and gamma flip EOD history mainly comes from labeled Nasdaq close estimates. Strict OPRA observations qualify only with complete quote evidence valued at the exact session close. Ordinary intraday snapshots do not become EOD rows, so strict OPRA history can be empty. Breadth and IV Rank backfill require dated constituent records and enough underlying evidence.
 
 ## Data requirements
 

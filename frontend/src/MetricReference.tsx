@@ -56,6 +56,7 @@ export function MetricHistory({name,lang,format,mode}:Props & {mode:'demo'|'live
         {([30,90,365] as const).map(n=><option key={n} value={n}>{t.historyDays.replace('{days}',String(n))}</option>)}
       </select>}
     </div>
+    {(name==='gex' || name==='flip') && <p>{t.historySpyScope}</p>}
     {mode==='demo' ? <p>{t.historyDemo}</p> :
       history===undefined ? <p role="status">{t.historyLoading}</p> :
       history===null ? <p role="status">{t.historyError}</p> : <>

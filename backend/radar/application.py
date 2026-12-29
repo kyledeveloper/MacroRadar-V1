@@ -110,7 +110,7 @@ def _current(key, m, now):
     latest = latest_completed_session_date(now)
     if key == "spread":
         m = dict(m, regime=markets.spread_regime(m["value"]))
-    if key in ("vix", "vix3m", "ratio") and len(stamp) != 10:
+    if key in ("vix", "vix3m", "ratio", "skew", "vvix") and len(stamp) != 10:
         valid = cboe.current_quote(now, stamp)
     elif len(stamp) == 10:
         valid = is_completed_baseline_fresh(stamp, now)

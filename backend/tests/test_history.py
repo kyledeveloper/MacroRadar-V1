@@ -6,6 +6,7 @@ import unittest
 
 from radar.api import response
 from radar.data.history import read_history
+from radar.data.history import publication_rows
 from radar.data.store import publish, writer
 
 
@@ -50,6 +51,11 @@ class MetricHistoryTest(unittest.TestCase):
             publish(db, NOW, {"flip": point(654, close, coverage_limited=False)})
             publish(db, NOW, {"flip": estimate})
         self.assertEqual(self.read("flip")[0], dict(session=DAY, value=654, source="Test feed", quality="close"))
+
+    def test_strict_opra_intraday_sample_is_not_eod_history(self):
+        at = datetime.fromisoformat("2026-10-09T16:05:00-04:00")
+        sample = point(1.2, "2026-10-09T15:59:00-04:00", coverage_limited=False)
+        self.assertEqual(list(publication_rows(at, {"gex": sample})), [])
 
     def test_read_only_endpoint_empty_range_and_demo_isolation(self):
         self.assertEqual(response("/api/v1/history", self.root, NOW, "live", "metric=unknown")[0], 400)

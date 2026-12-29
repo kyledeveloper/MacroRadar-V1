@@ -219,6 +219,7 @@
   "historyRange": "기간 내 관측 범위",
   "historyEstimate": "장 마감 참고 추정치",
   "historyEmpty": "이 기간에 일별 기록이 없습니다.",
+  "historySpyScope": "SPY 일별 기록은 주로 Nasdaq 종가 참고 추정치입니다. 엄격한 OPRA 모드에서는 정확한 장 마감 시각의 완전한 호가 증거가 있어야 기록되며 일반 장중 스냅샷은 제외됩니다.",
   "historyDemo": "데모 모드에는 실제 시장 기록이 없습니다.",
   "historyLoading": "기록을 불러오는 중…",
   "historyError": "기록을 불러올 수 없습니다."

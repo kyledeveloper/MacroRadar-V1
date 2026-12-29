@@ -92,3 +92,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(dashboard(self.root,NOW)['metrics']['gex']['status'],'stale')
         self.assertEqual(dashboard(self.root,NOW+timedelta(days=1))['metrics']['gex']['status'],'stale')
 
+    def test_skew_vvix_persisted_intraday_quotes_expire(self):
+        quoted = dict(metric(120), observed_at="2026-10-09T15:55:00-04:00")
+        with writer(self.root) as db:
+            publish(db, NOW, {key: quoted for key in ('skew', 'vvix')})
+        for at in (datetime.fromisoformat("2026-10-09T18:00:00-04:00"),
+                   datetime.fromisoformat("2026-10-12T09:00:00-04:00")):
+            metrics = dashboard(self.root, at)['metrics']
+            for key in ('skew', 'vvix'):
+                self.assertEqual(metrics[key]['status'], 'stale')
+

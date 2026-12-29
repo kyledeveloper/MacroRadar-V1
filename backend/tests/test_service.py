@@ -56,6 +56,19 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(obj['metrics']['gex']['value'])
         self.assertEqual(obj['pool']['total'],1)
 
+    def test_collect_once_never_serves_old_skew_vvix_as_current(self):
+        at = datetime.fromisoformat("2026-10-09T18:00:00-04:00")
+        quote = dict(value=120.0, source="Cboe delayed quote",
+                     observed_at="2026-10-09T15:55:00-04:00", status="fresh")
+        with patch("radar.collector.datetime", wraps=datetime) as wall_clock, \
+             patch("radar.collector.macro.collect", return_value=(RateCurve(asof="", is_fallback=True),
+                   {key: quote for key in ("skew", "vvix")})), \
+             patch("radar.collector.collect_spy", return_value={}):
+            wall_clock.now.return_value = at
+            run(self.root, None, 900, once=True, macro_only=True)
+        metrics = json.loads(response('/api/v1/macro', self.root, at, 'live')[1])['metrics']
+        self.assertEqual([metrics[key]['status'] for key in ('skew', 'vvix')], ['stale', 'stale'])
+
     def test_free_source_failure_never_fabricates_gex(self):
         with writer(self.root) as db, patch.dict("os.environ", {}, clear=True), \
              patch("radar.collector.macro.collect",return_value=(RateCurve({1:.04},asof='2026-10-09'),{})), \

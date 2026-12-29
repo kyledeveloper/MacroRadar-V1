@@ -137,6 +137,18 @@ class MacroFeeds(unittest.TestCase):
         for key in ("pc", "vix", "skew", "ratio", "vrp"):
             self.assertEqual(m[key]["status"], "unavailable")
 
+    def test_skew_vvix_old_quotes_fall_back_to_daily_close(self):
+        for now in (datetime.fromisoformat("2026-10-19T09:00:00-04:00"),
+                    datetime.fromisoformat("2026-10-16T18:00:00-04:00"),
+                    datetime.fromisoformat("2026-10-17T12:00:00-04:00")):
+            with self.subTest(now=now):
+                for symbol in ("SKEW", "VVIX"):
+                    self.feed.quote_dates[symbol] = "2026-10-16T15:55:00-04:00"
+                _, metrics = collect(now, self.directory)
+                for key in ("skew", "vvix"):
+                    self.assertNotEqual(metrics[key]["source"], "Cboe delayed quote")
+
+
     def test_official_daily_close_backup_and_expired_readings(self):
         self.feed.missing.add("delayed_quotes")
         _, m = collect(NOW, self.directory)

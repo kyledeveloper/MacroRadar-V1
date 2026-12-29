@@ -219,6 +219,7 @@
   "historyRange": "期間中の観測範囲",
   "historyEstimate": "取引日終了時の推定値",
   "historyEmpty": "この期間の日次データはありません。",
+  "historySpyScope": "SPY の日次履歴は主に Nasdaq の終値参考推定値です。厳格な OPRA モードでは、取引終了時刻ちょうどの完全な気配証拠がある場合のみ記録されます。通常の日中スナップショットは対象外です。",
   "historyDemo": "デモモードでは実データの履歴を表示しません。",
   "historyLoading": "履歴を読み込み中…",
   "historyError": "履歴を読み込めませんでした。"

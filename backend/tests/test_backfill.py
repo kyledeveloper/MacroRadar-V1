@@ -1,0 +1,69 @@
+"""Offline backfill scheduling and persistence contracts."""
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
+import time
+import unittest
+from unittest.mock import patch
+
+from radar import backfill
+from radar.data.history import read_history
+
+
+NOW = datetime.fromisoformat("2026-10-09T18:00:00-04:00")
+SESSIONS = ["2026-10-08", "2026-10-09"]
+
+
+class BackfillTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_source_limit_and_partial_failure(self):
+        lock = Lock()
+        active = {source: 0 for source in ("cboe", "treasury", "yahoo", "fred")}
+        peak = active.copy()
+
+        def fetch(label, call, *args):
+            source = ("cboe" if label.startswith("P/C") or label in ("VIX", "VIX3M", "SKEW", "VVIX")
+                      else "treasury" if label.startswith("daily_treasury")
+                      else "fred" if label == "HY OAS" else "yahoo")
+            with lock:
+                active[source] += 1
+                peak[source] = max(peak[source], active[source])
+            try:
+                time.sleep(.005)
+                if source == "treasury":
+                    return {}  # One source may fail without losing the others.
+                if label.startswith("P/C"):
+                    return 1.0
+                if source == "cboe":
+                    return {day: 20.0 for day in SESSIONS}
+                return {}
+            finally:
+                with lock:
+                    active[source] -= 1
+
+        with patch.object(backfill, "_fetch", side_effect=fetch), \
+             patch.object(backfill, "_archived", return_value=[]):
+            _, _, _, counts = backfill.run(self.root, NOW, 2)
+        self.assertTrue(all(count <= 2 for count in peak.values()), peak)
+        self.assertGreaterEqual(peak["cboe"], 2)
+        self.assertEqual(counts["vix"], 2)
+        self.assertEqual(read_history(self.root, NOW, "vix", 2)["rows"][0]["value"], 20.0)
+        self.assertEqual(read_history(self.root, NOW, "pc", 2)["rows"][0]["value"], 1.0)
+        self.assertEqual(read_history(self.root, NOW, "rate10", 2)["rows"], [])
+
+    def test_run_uses_completed_trading_sessions(self):
+        monday = datetime.fromisoformat("2026-10-19T18:00:00-04:00")
+        with patch.object(backfill, "_public", return_value=[]) as public, \
+             patch.object(backfill, "_archived", return_value=[]):
+            start, end, expected, counts = backfill.run(self.root, monday, 4)
+        self.assertEqual((start, end, expected, counts), ("2026-10-16", "2026-10-19", 2, {}))
+        self.assertEqual(public.call_args.args[2], ["2026-10-16", "2026-10-19"])
+
+
+if __name__ == "__main__":
+    unittest.main()
