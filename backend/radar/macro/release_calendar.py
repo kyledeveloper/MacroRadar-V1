@@ -8,11 +8,23 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from radar.core.market_sessions import NY_TZ, to_ny_time
+from radar.core.market_sessions import NY_TZ, _last_weekday, _nth_weekday, _observed_date, to_ny_time
 
 from .catalog import MONTHLY_KEYS, WEEKLY_KEYS
 
 DEFAULT_PATH = Path(__file__).with_name("release_calendar.json")
+
+
+def _federal_holiday(day):
+    year = day.year
+    return day in {
+        _observed_date(year, 1, 1), _observed_date(year + 1, 1, 1),
+        _nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3),
+        _last_weekday(year, 5, 0), _observed_date(year, 6, 19),
+        _observed_date(year, 7, 4), _nth_weekday(year, 9, 0, 1),
+        _nth_weekday(year, 10, 0, 2), _observed_date(year, 11, 11),
+        _nth_weekday(year, 11, 3, 4), _observed_date(year, 12, 25),
+    }
 
 
 def _first_of_month(value):
@@ -97,15 +109,26 @@ class Calendar:
             raise ValueError("release_calendar_not_started")
         return current, following
 
-    def weekly_next(self, series, observed):
+    def weekly_release(self, series, reference):
         rule = self.weekly.get(series)
         if rule is None:
             raise ValueError("release_calendar_missing")
-        if isinstance(observed, str):
-            observed = date.fromisoformat(observed)
-        day = observed + timedelta(days=rule.offset_days)
-        local = to_ny_time(datetime.combine(day, rule.time, tzinfo=NY_TZ))
-        return local
+        if isinstance(reference, str):
+            reference = date.fromisoformat(reference)
+        day = reference + timedelta(days=rule.offset_days - 7)
+        if series == "nfci" and any(_federal_holiday(day - timedelta(days=n)) for n in range(3)):
+            day += timedelta(days=1)
+        elif series == "claims" and _federal_holiday(day):
+            day -= timedelta(days=1)
+        elif series == "fedbal":
+            while day.weekday() >= 5 or _federal_holiday(day):
+                day += timedelta(days=1)
+        return datetime.combine(day, rule.time, tzinfo=NY_TZ)
+
+    def weekly_next(self, series, reference):
+        if isinstance(reference, str):
+            reference = date.fromisoformat(reference)
+        return self.weekly_release(series, reference + timedelta(days=7))
 
 
 def _parse_releases(records):

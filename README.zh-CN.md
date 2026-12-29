@@ -59,11 +59,11 @@ python3.12 -m radar collect
 - **P1**：`sahm`、`unrate`、`claims`、`ffr`、`fedbal`、`rrp`、`nfp`。
 - **P2**：`cpi`、`corecpi`、`pce`、`corepce`、`ip`、`sent`、`cape`、`erp`。
 
-宏观系列来自 FRED；DX-Y.NYB、CL=F、GC=F、HG=F 来自 Yahoo Finance；Shiller PE10 使用 `datasets/s-and-p-500` 对 Shiller 数据集的月度镜像。`erp = 1/CAPE − 10Y` 使用 CAPE 发布时的 FRED DGS10。`igoas` 从百分比换算为基点，`claims` 从人数换算为千人，`fedbal` 从百万美元换算为万亿美元；`nfp` 展示总人数与环比变化。GDPNow 与 ISM 有意不纳入：GDPNow 的 XLSX 会引入非标准库依赖，FRED `NAPM` 已被永久移除。详见 [V2 验证与数据源核对](docs/macro-v2-verification.md)。
+宏观系列来自 FRED。DX-Y.NYB、CL=F、GC=F 和 HG=F 来自 Yahoo Finance。Shiller 镜像提供上一个完整月的 CAPE。`erp` 字段表示 CAPE 盈利收益率减去此前可用的 10 年期名义美债收益率，单位为百分点。GDPNow 和 ISM 暂不纳入。详见 [V2 验证与数据源核对](docs/macro-v2-verification.md)。
 
-周频与月频指标使用带日期的发布日历 `backend/radar/macro/release_calendar.json`（带版本、来源 URL 和 `valid_through`）。读数在 `next_release_at` 之前保持有效；日历缺失、无效、过期或数据源期次领先于日历时，读数只标记过期或不可用，不会把旧值当新值。每条发布型读数都提供 `reference_period`、`next_release_at` 和 `calendar_version`。周频日历是按节奏推算的规则，节假日周可能偏移一天。页面上的「经济日历」只展示下次发布与最新上期实际，不含市场共识或意外值。
+采集器按 `backend/radar/macro/release_calendar.json` 中的纽约时间日历运行。每天 08:00 至 20:00（美东），月度系列在预定发布时间后检查对应期次，缺数时每小时最多重试一次。FRED 的 UMCSENT 延迟一个月，因此按上一参考月取数。最后一期即使没有下次发布日期，也在日历有效期内保留。经济日历显示最新实际值和已知的下次发布时间。
 
-月频历史在 `metric_eod` 中按发布日每期一条保存（发布日可以不是交易日）。周频历史按参考日期对齐到其当天或之后的首个纽约交易日，沿用原有日终历史口径。V2 字段均为纯增量，因此接口仍为 schema v2，旧客户端会忽略新增 key 与可选字段。
+周频和月频历史按发布日期存储，包括非交易日。运行 `python3.12 -m radar backfill --days 365 --v2-only` 可回填 23 个 V2 指标。回填记录标明可能包含修订，已有实时采集值会保留。旧版按参考期记录的周频历史不会出现在查询结果中。快照接口保持 schema v2。
 
 ## 数据和限制
 
@@ -92,7 +92,7 @@ npm run build
 
 10 年减 2 年利差仅在负值时显示倒挂。VIX 与 VIX3M 盘中报价须来自当日常规交易时段、各自不超过 30 分钟且相差不超过 5 分钟。也可同时采用最近已收盘交易日的日线。IV Rank 新序列仅接受行权价偏离现价不超过 5%、买卖价差不超过中价 20% 的样本。旧记录保留，需重新导入原始报价或积累新样本。[验证记录](docs/audit-verification.md)
 
-V2 宏观指标中，日频系列沿用原有完整交易日规则；周频与月频系列改由发布日历判定：读数在 `next_release_at` 前保持有效，之后变为 `release_overdue` 过期状态；若数据源尚未公布该期数值则显示 `release_not_published`。使用不同日历版本的读数会被标记过期；超过 `valid_through` 的日历会被显式抑制。V2 历史查询对月频指标返回自然日序列，以便非交易日的发布日仍可展示；日频和周频仍使用纽约交易日序列。
+V2 日频系列沿用完整交易日规则。到达下次发布时间而源站仍缺少目标期次时，上一期标记为过期。更换日历版本后会重新校验读数。周频日历使用发布机构的常规节假日规则。CAPE 日期是月度镜像的计划检查日期。
 
 ### SPY GEX 研究
 

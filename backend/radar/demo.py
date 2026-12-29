@@ -43,12 +43,14 @@ def example():
         metrics[key]["change"] = {
             "dxy": 0.25, "wti": -1.20, "gold": 14.30, "copper": -0.02, "nfp": 210,
         }[key]
+    metrics["dxy"]["momentum_50d"] = 1.35
     for key in release_keys:
         if calendar is None:
             continue
         if key in weekly:
             day = weekly[key]
-            metrics[key].update(observed_at=day, reference_period=day,
+            metrics[key].update(observed_at=calendar.weekly_release(key, day).date().isoformat(),
+                                reference_period=day,
                                 next_release_at=calendar.weekly_next(key, day).isoformat(),
                                 calendar_version=calendar.version)
             continue

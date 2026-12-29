@@ -66,11 +66,10 @@ class FeedSchedule:
         local = to_ny_time(now)
         if not time(8) <= local.time() < time(20):
             return False
-        tag = release_at.isoformat() if hasattr(release_at, "isoformat") else str(release_at)
-        previous_tag, previous_time = self.release_attempts.get(key, (None, None))
-        if previous_tag == tag and previous_time is not None and now - previous_time < timedelta(hours=1):
+        previous_time = self.release_attempts.get(key)
+        if previous_time is not None and now - previous_time < timedelta(hours=1):
             return False
-        self.release_attempts[key] = tag, now
+        self.release_attempts[key] = now
         return True
 
 
@@ -230,31 +229,32 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
     }
 
     def release_current(key, item):
-        if item.get("status") != "fresh":
+        if (item.get("status") != "fresh" or calendar.expired(now)
+                or item.get("calendar_version") != calendar.version):
             return False
         following = item.get("next_release_at")
+        if key in catalog.MONTHLY_KEYS:
+            try:
+                expected, next_entry = calendar.release_for(key, now)
+            except ValueError:
+                return False
+            return (item.get("reference_period") == expected.period.isoformat()
+                    and item.get("observed_at") == expected.release_date
+                    and following == (next_entry.release_at.isoformat() if next_entry else None))
         try:
             boundary = datetime.fromisoformat(following)
         except (TypeError, ValueError):
             return False
-        if boundary.tzinfo is None or boundary <= now:
-            return False
-        if calendar is None or item.get("calendar_version") != calendar.version:
-            return False
-        if key in catalog.MONTHLY_KEYS:
-            try:
-                expected, _ = calendar.release_for(key, now)
-            except ValueError:
-                return False
-            return (item.get("reference_period") == expected.period.isoformat()
-                    and item.get("observed_at") == expected.release_date)
-        return True
+        return boundary.tzinfo is not None and boundary > now
 
     for key, (source, fetch) in release_feeds.items():
         if calendar is None:
             metrics[key] = missing(source, "release_calendar_invalid")
             continue
         item = previous.get(key, {})
+        if calendar.expired(now):
+            metrics[key] = missing(source, "release_calendar_expired")
+            continue
         if key in catalog.MONTHLY_KEYS:
             try:
                 expected, _ = calendar.release_for(key, now)
@@ -265,6 +265,8 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
             boundary = item.get("next_release_at")
             try:
                 release_at = datetime.fromisoformat(boundary) if boundary else now
+                if release_at.tzinfo is None or item.get("calendar_version") != calendar.version:
+                    release_at = now
             except (TypeError, ValueError):
                 release_at = now
         if schedule is not None and not schedule.release_due(key, now, release_current(key, item), release_at):

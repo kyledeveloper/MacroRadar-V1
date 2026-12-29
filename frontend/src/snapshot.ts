@@ -30,6 +30,7 @@ export interface Reading {
   regime:string|null;
   reason:string|null;
   change:number|null;
+  momentum50d:number|null;
   spot:number|null;
   included:number;
   rateAsOf:string|null;
@@ -173,6 +174,7 @@ function reading(input:unknown, allowEstimate=false, allowAnalysis=false):Readin
     value:shown ? value : null, status:shown ? status:'unavailable',
     regime:shown && m.status==='fresh' && !guarded ? text(m.regime) : null, reason:text(m.reason),
     change:shown ? finite(m.change) : null,
+    momentum50d:shown ? finite(m.momentum_50d) : null,
     spot:shown ? finite(m.spot) : null, included:shown ? count(m.included) : 0, rateAsOf:time(m.rate_asof),
     nextReleaseAt:time(m.next_release_at), referencePeriod:time(m.reference_period),
     calendarVersion:text(m.calendar_version),
@@ -225,7 +227,7 @@ export interface HistoryRow {
   session:string;
   value:number;
   source:string;
-  quality:'close'|'estimated'|'estimated_limited';
+  quality:'close'|'release'|'revised'|'estimated'|'estimated_limited';
 }
 
 export interface History {
@@ -246,7 +248,8 @@ export async function loadHistory(name:Name, days:30|90|365, signal:AbortSignal)
     const row=obj(item);
     const value=finite(row.value), source=text(row.source), quality=row.quality;
     if (!session(row.session) || !sessions.has(row.session) || value===null || !source ||
-        (quality!=='close' && quality!=='estimated' && quality!=='estimated_limited')) {
+        (quality!=='close' && quality!=='release' && quality!=='revised'
+          && quality!=='estimated' && quality!=='estimated_limited')) {
       throw new Error('Invalid history row');
     }
     return {session:row.session,value,source,quality};

@@ -7,7 +7,7 @@ import sqlite3
 from radar.core.market_sessions import (
     is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
 )
-from radar.macro.catalog import FREQUENCY, MONTHLY_KEYS, NEW_KEYS
+from radar.macro.catalog import NEW_KEYS, RELEASE_KEYS, WEEKLY_KEYS
 
 KEYS = "rate10 spread vix vix3m ratio pc skew vvix hv20 vrp ivr hy tips move breadth gex flip".split() + list(NEW_KEYS)
 _CREATE = """CREATE TABLE IF NOT EXISTS metric_eod(
@@ -23,7 +23,7 @@ def save(db, rows):
         ON CONFLICT(metric,session) DO UPDATE SET value=excluded.value,
             source=excluded.source, quality=excluded.quality
         WHERE metric_eod.quality = excluded.quality
-           OR excluded.quality = 'close'
+           OR excluded.quality IN ('close', 'release')
            OR (metric_eod.quality = 'estimated_limited' AND excluded.quality = 'estimated')""", rows)
 
 
@@ -38,29 +38,21 @@ def publication_rows(now, metrics):
             continue
         day = item.get("observed_at")
         quality = "close"
-        frequency = FREQUENCY.get(key, "daily")
-        if frequency == "monthly":
-            # Monthly observations are stored once per publication, keyed by
-            # the release date. Publication dates need not be NYSE sessions.
+        if key in RELEASE_KEYS:
+            # Using the publication date prevents history from appearing before release.
             try:
                 session = date.fromisoformat(day)
             except (TypeError, ValueError):
                 continue
             if session.isoformat() == day and day <= today:
+                if key in WEEKLY_KEYS:
+                    reference = item.get("reference_period")
+                    if not isinstance(reference, str) or reference >= day:
+                        continue
+                    quality = "release"
+                if day < today:
+                    quality = "revised"
                 yield key, day, value, source, quality
-            continue
-        if frequency == "weekly":
-            # Weekly source dates (for example Saturday claims) map to the
-            # first NYSE trading day on or after the reference date.
-            try:
-                session = date.fromisoformat(day)
-            except (TypeError, ValueError):
-                continue
-            aligned = session
-            while not is_nyse_trading_day(aligned):
-                aligned += timedelta(days=1)
-            if session.isoformat() == day and aligned.isoformat() <= end:
-                yield key, aligned.isoformat(), value, source, quality
             continue
         if key in ("gex", "flip"):
             try:
@@ -89,8 +81,8 @@ def publication_rows(now, metrics):
             yield key, day, value, source, quality
 
 
-def window(now, days, *, monthly=False):
-    if monthly:
+def window(now, days, *, releases=False):
+    if releases:
         end = to_ny_time(now).date()
         start = end - timedelta(days=days - 1)
         sessions = [(start + timedelta(days=i)).isoformat() for i in range(days)]
@@ -103,7 +95,7 @@ def window(now, days, *, monthly=False):
 
 
 def read_history(root, now, metric, days, *, demo=False):
-    start, end, sessions = window(now, days, monthly=metric in MONTHLY_KEYS)
+    start, end, sessions = window(now, days, releases=metric in RELEASE_KEYS)
     path = root / "radar.sqlite3"
     rows = []
     if not demo and path.is_file():
@@ -112,6 +104,7 @@ def read_history(root, now, metric, days, *, demo=False):
                 rows = [dict(session=day, value=value, source=source, quality=quality)
                         for day, value, source, quality in db.execute("""
                     SELECT session, value, source, quality FROM metric_eod
-                    WHERE metric=? AND session BETWEEN ? AND ? ORDER BY session DESC
-                    """, (metric, start, end))]
+                        WHERE metric=? AND session BETWEEN ? AND ?
+                          AND (? OR quality IN ('release', 'revised')) ORDER BY session DESC
+                        """, (metric, start, end, metric not in WEEKLY_KEYS))]
     return dict(metric=metric, start=start, end=end, sessions=sessions, rows=rows)

@@ -470,7 +470,7 @@ test('V2 dashboard formats units, directional regimes and the economic calendar'
   expect(text('nfp')).toContain('159,100K');
   expect(text('ffr')).toContain('4.14%');
   expect(text('cape')).toContain('38.3×');
-  expect(text('erp')).toContain('−1.42%');
+  expect(text('erp')).toContain('−1.42 pp');
   expect(text('sahm')).toContain('0.10 pp');
   const dxyTag=el.querySelector('[data-metric="dxy"] .tag')!;
   expect(dxyTag.textContent).toContain('Dollar strengthening');
@@ -485,6 +485,46 @@ test('V2 dashboard formats units, directional regimes and the economic calendar'
   expect(calendar.querySelectorAll('tbody tr')).toHaveLength(6);
   expect(calendar.querySelector('tbody tr')!.textContent).toContain('Initial jobless claims');
   expect(calendar.textContent).toContain('4.2%');
+});
+
+test('V2 metric cards reuse the V1 interactive row and badge styling',()=>{
+  const snapshot=parseSnapshot({...sample,metrics:{...sample.metrics,ip:v2(1.8)}});
+  const el=document.createElement('div');
+  el.innerHTML=renderToStaticMarkup(<Dashboard snapshot={snapshot} lang="en-US"/>);
+  for(const key of ['vix','ip']){
+    const row=el.querySelector('button.row[data-metric="'+key+'"]')!;
+    expect(row).toBeTruthy();
+    expect(row.querySelector('.identity b')).toBeTruthy();
+    expect(row.querySelector('.figure .tag')).toBeTruthy();
+  }
+});
+
+test('V2 industrial production renders year-over-year percent in both the card and the calendar',()=>{
+  const snapshot=parseSnapshot({...sample,metrics:{...sample.metrics,
+    ip:v2(1.8,{next_release_at:'2026-11-16T09:15:00-05:00',reference_period:'2026-09-01'})}});
+  const el=document.createElement('div');
+  el.innerHTML=renderToStaticMarkup(<Dashboard snapshot={snapshot} lang="en-US"/>);
+  const card=el.querySelector('[data-metric="ip"] .figure strong')!;
+  const calendarActual=el.querySelector('.calendar tbody td:nth-child(3)')!;
+  expect([card.textContent,calendarActual.textContent]).toEqual(['1.8%','1.8%']);
+});
+
+test('V2 dollar index detail renders its 50-day momentum as a signed percentage',async()=>{
+  const snapshot=parseSnapshot({...sample,metrics:{...sample.metrics,
+    dxy:v2(98.4,{momentum_50d:1.35,regime:'DOLLAR_STRENGTHENING'})}});
+  const host=document.createElement('div');
+  document.body.append(host);
+  const root=createRoot(host);
+  try{
+    await act(async()=>root.render(<Dashboard snapshot={snapshot} lang="en-US"/>));
+    await act(async()=>host.querySelector<HTMLButtonElement>('[data-metric="dxy"]')!.click());
+    const detail=host.querySelector('dialog')!.textContent;
+    expect(detail).toContain('50-day momentum');
+    expect(detail).toContain('+1.35%');
+  }finally{
+    await act(async()=>root.unmount());
+    host.remove();
+  }
 });
 
 test('V2 calendar marks stale or unavailable actuals and a missed release as overdue',()=>{

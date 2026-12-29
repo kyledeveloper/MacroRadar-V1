@@ -2,6 +2,14 @@
 
 This record covers the V2 macro expansion described in `MacroRadar-V2-落地方案.md`. The original 17 market-structure indicators, yield curve, SPY GEX research and schema-v2 legacy fields are kept.
 
+## Calendar 2027.2 and history follow-up
+
+The implementation now maps FRED UMCSENT to the preceding reference month, matching its documented one-month delay. Monthly collection still uses the scheduled release time, validates the expected source period, and retries at most hourly from 08:00 to 20:00 ET. The final calendar entry remains usable through `valid_through`, with an empty next release when its date is unknown. CAPE uses the previous completed month from the mirror. The CAPE yield spread uses the previous available Treasury close.
+
+Weekly history uses the publication date and applies publisher-specific holiday rules. Legacy weekly rows recorded under the reference-date convention are hidden from history reads. Weekly and monthly backfills are marked `revised` and preserve live rows. A revised series is suitable for viewing historical trends. Point-in-time research requires vintage data from the release date.
+
+The record below describes the original V2 delivery before these changes.
+
 ## Scope delivered
 
 - **P0 (8)**: `be10`, `be5y5y`, `igoas`, `nfci`, `dxy`, `wti`, `gold`, `copper`.

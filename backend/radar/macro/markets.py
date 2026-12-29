@@ -224,7 +224,8 @@ def _weekly(now, calendar, key, series, source, *, low, high, digits, scale=1.0,
     local = to_ny_time(now).date().isoformat()
     first = date.fromisoformat(local) - timedelta(days=400)
     values = fred_series(series, first, low=low, high=high, scale=scale)
-    day = _latest_day(values, local)
+    day = max((day for day in values if day <= local and calendar.weekly_release(key, day) <= now),
+              default=None)
     if day is None:
         raise ValueError("missing_fred_series")
     following = calendar.weekly_next(key, day)
@@ -233,7 +234,8 @@ def _weekly(now, calendar, key, series, source, *, low, high, digits, scale=1.0,
         label = regime(values, day)
     elif regime is not None:
         label = regime
-    item = release_reading(now, source, day, round(values[day], digits), following, label,
+    observed = calendar.weekly_release(key, day).date().isoformat()
+    item = release_reading(now, source, observed, round(values[day], digits), following, label,
                            reference_period=day, calendar_version=calendar.version)
     return item, values, day
 
@@ -277,8 +279,6 @@ def _monthly(now, calendar, key, series, source, *, low, high, digits, compute):
     if calendar.expired(now):
         raise ValueError("release_calendar_expired")
     current, following = calendar.release_for(key, now)
-    if following is None:
-        raise ValueError("release_calendar_exhausted")
     first = current.period - timedelta(days=800)
     values = fred_series(series, first, low=low, high=high)
     eligible = {day: value for day, value in values.items() if day <= current.period.isoformat()}
@@ -294,7 +294,8 @@ def _monthly(now, calendar, key, series, source, *, low, high, digits, compute):
         value, change = result
     else:
         value, change = result, None
-    item = release_reading(now, source, current.release_date, round(value, digits), following.release_at,
+    item = release_reading(now, source, current.release_date, round(value, digits),
+                           following.release_at if following else None,
                            reference_period=current.period.isoformat(),
                            calendar_version=calendar.version)
     if change is not None:
@@ -397,39 +398,41 @@ def _cape_release(now, calendar):
     if calendar.expired(now):
         raise ValueError("release_calendar_expired")
     current, following = calendar.release_for("cape", now)
-    if following is None:
-        raise ValueError("release_calendar_exhausted")
     values = cape_rows()
     day = current.period.isoformat()
     if day not in values:
-        raise ValueError("release_not_published" if max(values) < day else "release_calendar_outdated")
-    if max(values) > day:
-        raise ValueError("release_calendar_outdated")
+        raise ValueError("release_not_published")
     return current, following, values[day]
 
 
 def shiller_cape(now, calendar):
     current, following, value = _cape_release(now, calendar)
     return release_reading(now, "Shiller PE10 (datasets/s-and-p-500)", current.release_date,
-                           round(value, 2), following.release_at,
+                           round(value, 2), following.release_at if following else None,
                            reference_period=current.period.isoformat(),
                            calendar_version=calendar.version)
+
+
+def cape_treasury_spread(release, cape, tenors):
+    # The same day's Treasury close is unavailable at the noon CAPE cutoff.
+    cutoff = release.release_at.date() - timedelta(days=1)
+    day = _latest_day(tenors, cutoff.isoformat(), trading=True)
+    if day is None:
+        raise ValueError("missing_ten_year")
+    ten_year = tenors[day]
+    return 100 / cape - ten_year, ten_year, day
 
 
 def equity_risk_premium(now, calendar):
     current, following, cape = _cape_release(now, calendar)
     first = current.period - timedelta(days=45)
     tenors = fred_series("DGS10", first, low=0, high=30)
-    day = _latest_day(tenors, current.period.isoformat(), trading=True)
-    if day is None:
-        raise ValueError("missing_ten_year")
-    ten_year = tenors[day]
-    value = 100 / cape - ten_year
+    value, ten_year, day = cape_treasury_spread(current, cape, tenors)
     return release_reading(now, "Shiller PE10 / FRED DGS10", current.release_date, round(value, 2),
-                           following.release_at, regime=None,
+                           following.release_at if following else None, regime=None,
                            reference_period=current.period.isoformat(),
                            calendar_version=calendar.version,
-                           cape_used=round(cape, 2), ten_year=round(ten_year, 2))
+                           cape_used=round(cape, 2), ten_year=round(ten_year, 2), rate_asof=day)
 
 
 def _chart(symbol, period):

@@ -119,10 +119,10 @@ def _release_current(key, m, now, calendar):
         return missing("unavailable")
     boundary_raw = m.get("next_release_at")
     try:
-        boundary = datetime.fromisoformat(boundary_raw)
+        boundary = datetime.fromisoformat(boundary_raw) if boundary_raw is not None else None
     except (TypeError, ValueError):
         return _stale(m, "release_calendar_missing")
-    if boundary.tzinfo is None:
+    if boundary is not None and boundary.tzinfo is None:
         return _stale(m, "release_calendar_missing")
     if m.get("calendar_version") != calendar.version:
         return _stale(m, "release_calendar_changed")
@@ -131,21 +131,23 @@ def _release_current(key, m, now, calendar):
             expected, following = calendar.release_for(key, now)
         except ValueError as exc:
             return _stale(m, str(exc))
-        if following is None:
-            return _stale(m, "release_calendar_exhausted")
         if (m.get("reference_period") != expected.period.isoformat()
-                or stamp != expected.release_date or boundary <= now
-                or boundary != following.release_at):
+                or stamp != expected.release_date
+                or boundary != (following.release_at if following else None)):
             return _stale(m, "release_overdue")
         return m
+    if boundary is None:
+        return _stale(m, "release_calendar_missing")
     if boundary <= now:
         return _stale(m, "release_overdue")
     if key in catalog.WEEKLY_KEYS:
         try:
-            expected = calendar.weekly_next(key, observed)
-        except ValueError as exc:
-            return _stale(m, str(exc))
-        if expected != boundary:
+            reference = date.fromisoformat(m.get("reference_period"))
+            expected = calendar.weekly_next(key, reference)
+            released = calendar.weekly_release(key, reference)
+        except (TypeError, ValueError):
+            return _stale(m, "release_calendar_missing")
+        if expected != boundary or observed != released.date() or released > now:
             return _stale(m, "release_calendar_changed")
     return m
 

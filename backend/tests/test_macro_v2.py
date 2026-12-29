@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from radar.application import dashboard
-from radar.data.history import publication_rows, read_history
+from radar.data.history import publication_rows, read_history, save
 from radar.data.store import publish, writer
 from radar.macro import FeedSchedule, collect, daily_window, release_calendar
 from radar.macro import markets
@@ -92,8 +92,7 @@ class ReleaseReadingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release_reading(datetime(2026, 10, 2, tzinfo=timezone.utc), "test", "2026-10-03", 4.2,
                             "2026-10-15T08:30:00-04:00")
-        with self.assertRaises(ValueError):
-            release_reading(NOW, "test", "2026-10-03", 4.2, None)
+        self.assertIsNone(release_reading(NOW, "test", "2026-10-03", 4.2, None)["next_release_at"])
 
     def test_values_are_finite_numbers(self):
         with self.assertRaises(ValueError):
@@ -148,7 +147,7 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(calendar.weekly_next("claims", date(2026, 10, 3)).isoformat(),
                          "2026-10-15T08:30:00-04:00")
         self.assertEqual(calendar.weekly_next("nfci", date(2026, 10, 2)).isoformat(),
-                         "2026-10-14T08:30:00-04:00")
+                         "2026-10-15T08:30:00-04:00")
         self.assertEqual(calendar.weekly_next("fedbal", date(2026, 10, 7)).isoformat(),
                          "2026-10-15T16:30:00-04:00")
 
@@ -165,6 +164,14 @@ class CalendarTests(unittest.TestCase):
 
 
 class MacroV2FeedTests(FixtureCase):
+    def test_weekly_feed_cold_start_failure_is_throttled(self):
+        schedule = FeedSchedule()
+        with patch.object(markets, "nfci", side_effect=TimeoutError) as fetch:
+            _, previous = collect(NOW, self.directory, schedule=schedule)
+            self.assertEqual(previous["nfci"]["status"], "unavailable")
+            collect(NOW + timedelta(minutes=15), self.directory, schedule=schedule, previous=previous)
+        self.assertEqual(fetch.call_count, 1)
+
     def test_p0_indicators_units_sessions_and_regimes(self):
         _, m = collect(NOW, self.directory)
         self.assertEqual((m["be10"]["value"], m["be10"]["status"], m["be10"]["observed_at"]),
@@ -172,7 +179,7 @@ class MacroV2FeedTests(FixtureCase):
         self.assertEqual(m["be5y5y"]["value"], 2.25)
         self.assertEqual(m["igoas"]["value"], 96.0)  # FRED percent converted to bp
         self.assertEqual((m["nfci"]["value"], m["nfci"]["status"]), (-0.42, "fresh"))
-        self.assertEqual(m["nfci"]["next_release_at"], "2026-10-14T08:30:00-04:00")
+        self.assertEqual(m["nfci"]["next_release_at"], "2026-10-15T08:30:00-04:00")
         self.assertEqual(m["dxy"]["value"], 98.4)
         self.assertEqual(m["dxy"]["regime"], "DOLLAR_STRENGTHENING")
         self.assertGreater(m["dxy"]["momentum_50d"], 1)
@@ -190,16 +197,16 @@ class MacroV2FeedTests(FixtureCase):
             "sahm": (0.10, "2026-10-02", "2026-09-01", "2026-11-06T08:30:00-05:00"),
             "unrate": (4.2, "2026-10-02", "2026-09-01", "2026-11-06T08:30:00-05:00"),
             "nfp": (159100, "2026-10-02", "2026-09-01", "2026-11-06T08:30:00-05:00"),
-            "claims": (221.0, "2026-10-03", "2026-10-03", "2026-10-15T08:30:00-04:00"),
-            "fedbal": (6.709, "2026-10-07", "2026-10-07", "2026-10-15T16:30:00-04:00"),
+            "claims": (221.0, "2026-10-08", "2026-10-03", "2026-10-15T08:30:00-04:00"),
+            "fedbal": (6.709, "2026-10-08", "2026-10-07", "2026-10-15T16:30:00-04:00"),
             "cpi": (3.74, "2026-09-11", "2026-08-01", "2026-10-14T08:30:00-04:00"),
             "corecpi": (3.99, "2026-09-11", "2026-08-01", "2026-10-14T08:30:00-04:00"),
             "pce": (3.99, "2026-09-30", "2026-08-01", "2026-10-29T08:30:00-04:00"),
             "corepce": (3.61, "2026-09-30", "2026-08-01", "2026-10-29T08:30:00-04:00"),
             "ip": (2.40, "2026-09-18", "2026-08-01", "2026-10-16T09:15:00-04:00"),
-            "sent": (76.5, "2026-09-25", "2026-09-01", "2026-10-23T10:00:00-04:00"),
-            "cape": (38.30, "2026-10-01", "2026-10-01", "2026-11-01T12:00:00-05:00"),
-            "erp": (-1.42, "2026-10-01", "2026-10-01", "2026-11-01T12:00:00-05:00"),
+            "sent": (76.5, "2026-09-25", "2026-08-01", "2026-10-23T10:00:00-04:00"),
+            "cape": (38.30, "2026-10-01", "2026-09-01", "2026-11-01T12:00:00-05:00"),
+            "erp": (-1.41, "2026-10-01", "2026-09-01", "2026-11-01T12:00:00-05:00"),
         }
         for key, (value, observed, period, following) in expected.items():
             with self.subTest(key=key):
@@ -214,14 +221,30 @@ class MacroV2FeedTests(FixtureCase):
         self.assertEqual(m["fedbal"]["regime"], "BALANCE_SHEET_CONTRACTING")
         self.assertEqual(m["fedbal"]["change_13w"], -0.091)
         self.assertEqual(m["erp"]["source"], "Shiller PE10 / FRED DGS10")
+        self.assertEqual(m["erp"]["rate_asof"], "2026-09-30")
+
+    def test_monthly_collector_waits_for_boundary_then_retries_delayed_source(self):
+        schedule = FeedSchedule()
+        _, previous = collect(NOW, self.directory)
+        release = datetime.fromisoformat(previous["cpi"]["next_release_at"])
+        with patch.object(markets, "cpi_yoy", wraps=markets.cpi_yoy) as fetch:
+            for minutes in (-1, 0, 15, 60):
+                at = release + timedelta(minutes=minutes)
+                _, readings = collect(at, self.directory, schedule=schedule, previous=previous)
+                if minutes in (0, 60):
+                    self.assertEqual(readings["cpi"]["reason"], "release_not_published")
+                else:
+                    self.assertNotIn("cpi", readings)
+            self.assertEqual([args.args[0] for args in fetch.call_args_list],
+                             [release, release + timedelta(hours=1)])
 
     def test_missing_release_does_not_invent_a_fresh_value(self):
         original = self.feed.fred
 
         def missing_sent(series):
             if series == "UMCSENT":
-                # Only the prior month is available: the calendar expects September.
-                return b"observation_date,UMCSENT\n2026-08-01,70.0\n"
+                # Only the prior month is available: the calendar expects August.
+                return b"observation_date,UMCSENT\n2026-07-01,70.0\n"
             return original(series)
 
         with patch.object(self.feed, "fred", side_effect=missing_sent):
@@ -365,7 +388,7 @@ class MacroV2HistoryTests(unittest.TestCase):
     def test_monthly_history_uses_release_date_even_when_not_a_trading_day(self):
         item = release_reading(NOW, "test", "2026-10-03", 4.2, "2026-10-20T08:30:00-04:00")
         rows = list(publication_rows(NOW, {"unrate": item}))
-        self.assertEqual(rows, [("unrate", "2026-10-03", 4.2, "test", "close")])
+        self.assertEqual(rows, [("unrate", "2026-10-03", 4.2, "test", "revised")])
         with writer(self.root) as db:
             publish(db, NOW, {"unrate": dict(item, reference_period="2026-09-01",
                                               calendar_version=load_calendar().version)})
@@ -373,10 +396,11 @@ class MacroV2HistoryTests(unittest.TestCase):
         self.assertIn("2026-10-03", history["sessions"])
         self.assertEqual(history["rows"][0]["session"], "2026-10-03")
 
-    def test_weekly_history_aligns_reference_date_to_next_trading_session(self):
-        item = release_reading(NOW, "test", "2026-10-03", 221.0, "2026-10-15T08:30:00-04:00")
+    def test_weekly_history_exposes_publication_date(self):
+        item = release_reading(NOW, "test", "2026-10-08", 221.0, "2026-10-15T08:30:00-04:00",
+                               reference_period="2026-10-03")
         rows = list(publication_rows(NOW, {"claims": item}))
-        self.assertEqual(rows, [("claims", "2026-10-05", 221.0, "test", "close")])
+        self.assertEqual(rows, [("claims", "2026-10-08", 221.0, "test", "revised")])
 
     def test_unobserved_and_stale_release_values_never_enter_history(self):
         stale = release_reading(NOW, "test", "2026-10-03", 4.2, "2026-10-05T08:30:00-04:00")
@@ -391,3 +415,50 @@ class MacroV2HistoryTests(unittest.TestCase):
             publish(db, NOW, {"unrate": dict(item, value=4.3)})
         rows = read_history(self.root, NOW, "unrate", 30)["rows"]
         self.assertEqual((len(rows), rows[0]["value"]), (1, 4.3))
+
+    def test_revised_backfill_does_not_replace_live_value(self):
+        with writer(self.root) as db, db:
+            save(db, [("unrate", "2026-10-02", 4.2, "live", "close"),
+                      ("claims", "2026-10-08", 221.0, "live", "release")])
+            save(db, [("unrate", "2026-10-02", 4.3, "FRED", "revised"),
+                      ("claims", "2026-10-08", 222.0, "FRED", "revised"),
+                      ("claims", "2026-10-05", 222.0, "legacy reference day", "close")])
+        for metric, value in (("unrate", 4.2), ("claims", 221.0)):
+            rows = read_history(self.root, NOW, metric, 30)["rows"]
+            self.assertEqual([(row["source"], row["value"]) for row in rows], [("live", value)])
+
+
+class V2DeliveryReviewTests(unittest.TestCase):
+    def test_bls_december_schedule_matches_cpi_and_employment_fixture(self):
+        calendar = load_calendar()
+        now = datetime.fromisoformat("2026-12-11T12:00:00-05:00")
+        for key, day in (("cpi", 10), ("corecpi", 10), ("nfp", 4), ("unrate", 4)):
+            with self.subTest(metric=key):
+                current, _ = calendar.release_for(key, now)
+                self.assertEqual(current.period, date(2026, 11, 1))
+                self.assertEqual(current.release_at.isoformat(), f"2026-12-{day:02}T08:30:00-05:00")
+
+    def test_sentiment_accepts_the_latest_period_available_from_fred(self):
+        now = datetime.fromisoformat("2026-12-29T12:00:00-05:00")
+        with patch.object(markets, "fred_series", return_value={"2026-11-01": 51.5}):
+            reading = markets.sentiment(now, load_calendar())
+        self.assertEqual((reading["status"], reading["reference_period"], reading["value"]),
+                         ("fresh", "2026-11-01", 51.5))
+
+    def test_nfci_next_release_follows_chicago_fed_holiday_schedule(self):
+        next_release = load_calendar().weekly_next("nfci", "2027-01-08")
+        self.assertEqual(next_release.isoformat(), "2027-01-21T08:30:00-05:00")
+
+    def test_nfci_history_does_not_predate_the_public_release(self):
+        now = datetime.fromisoformat("2026-12-23T17:00:00-05:00")
+        with patch.object(markets, "fred_series", return_value={"2026-12-18": -0.438}):
+            reading = markets.nfci(now, load_calendar())
+        self.assertEqual(reading["reference_period"], "2026-12-18")
+        rows = list(publication_rows(now, {"nfci": reading}))
+        self.assertEqual([(row[1], row[4]) for row in rows], [("2026-12-23", "release")])
+
+    def test_final_calendar_entry_still_publishes_its_actual(self):
+        now = datetime.fromisoformat("2027-12-03T10:00:00-05:00")
+        with patch.object(markets, "fred_series", return_value={"2027-11-01": 4.2}):
+            reading = markets.unemployment(now, load_calendar())
+        self.assertEqual((reading["observed_at"], reading["value"]), ("2027-12-03", 4.2))

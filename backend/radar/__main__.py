@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import api, backfill, collector
 from .data.history import KEYS
-from .macro.catalog import MONTHLY_KEYS, WEEKLY_KEYS
+from .macro.catalog import NEW_KEYS, RELEASE_KEYS
 
 
 def main():
@@ -27,6 +27,7 @@ def main():
     load.add_argument("csv", type=Path)
     history = sub.add_parser("backfill", help="Backfill dated EOD metric history")
     history.add_argument("--days", type=int, default=30, choices=(30, 90, 365))
+    history.add_argument("--v2-only", action="store_true", help="Backfill only the 23 V2 macro metrics")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     root = args.data.expanduser().resolve()
@@ -41,13 +42,12 @@ def main():
     if args.command == "import":
         print("Imported observations:", collector.ingest(root, args.csv, symbols))
     elif args.command == "backfill":
-        start, end, expected, counts = backfill.run(root, datetime.now(timezone.utc), args.days, symbols)
+        start, end, expected, counts = backfill.run(root, datetime.now(timezone.utc), args.days, symbols,
+                                                    v2_only=args.v2_only)
         print(f"{start} – {end} ({expected} NYSE sessions)")
-        for key in KEYS:
-            if key in MONTHLY_KEYS:
+        for key in NEW_KEYS if args.v2_only else KEYS:
+            if key in RELEASE_KEYS:
                 print(f"{key}: {counts.get(key, 0)} releases")
-            elif key in WEEKLY_KEYS:
-                print(f"{key}: {counts.get(key, 0)} sessions")
             else:
                 print(f"{key}: {counts.get(key, 0)}/{expected}")
     else:

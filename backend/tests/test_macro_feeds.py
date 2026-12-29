@@ -51,7 +51,7 @@ class Feeds:
             series = url.split("id=")[1].split("&")[0]
             return self.fred(series)
         if "raw.githubusercontent.com/datasets/s-and-p-500" in url:
-            return b"Date,SP500,PE10\n2026-10-01,7400,38.30\n"
+            return b"Date,SP500,PE10\n2026-09-01,7400,38.30\n"
         if "daily_prices" in url:
             if "SKEW" in url:
                 return b"DATE,CLOSE\n10/08/2026,138\n10/09/2026,139"
@@ -115,7 +115,7 @@ class Feeds:
             months = []
             ends = {
                 "SAHMREALTIME": date(2026, 9, 1), "UNRATE": date(2026, 9, 1),
-                "PAYEMS": date(2026, 9, 1), "UMCSENT": date(2026, 9, 1),
+                "PAYEMS": date(2026, 9, 1), "UMCSENT": date(2026, 8, 1),
                 "CPIAUCSL": date(2026, 8, 1), "CPILFESL": date(2026, 8, 1),
                 "PCEPI": date(2026, 8, 1), "PCEPILFE": date(2026, 8, 1),
                 "INDPRO": date(2026, 8, 1),

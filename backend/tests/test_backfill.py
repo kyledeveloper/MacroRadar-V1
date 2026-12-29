@@ -81,7 +81,7 @@ class BackfillTest(unittest.TestCase):
                 return {date(2026, 9, 4): 95.0}
             return {}
 
-        rows = backfill._macro_rows("2026-09-01", sessions, fetch)
+        rows = backfill._macro_rows("2026-09-01", sessions, fetch, now=NOW)
         by_key = {}
         for key, day, value, source, quality in rows:
             by_key.setdefault(key, {})[day] = (value, quality)
@@ -90,9 +90,8 @@ class BackfillTest(unittest.TestCase):
         self.assertEqual(by_key["unrate"]["2026-09-04"][0], 4.2)
         self.assertEqual(by_key["unrate"]["2026-10-02"][0], 4.2)
         self.assertNotIn("2026-10-14", by_key["unrate"])
-        # Saturday claims align to the next NYSE session; Labor Day shifts Monday to Tuesday.
-        self.assertEqual(by_key["claims"]["2026-09-08"][0], 220.0)
-        self.assertEqual(by_key["nfci"]["2026-09-04"][0], -0.4)
+        self.assertEqual(by_key["claims"], {"2026-09-10": (220.0, "revised")})
+        self.assertEqual(by_key["nfci"], {"2026-09-10": (-0.4, "revised")})
         self.assertEqual(by_key["dxy"]["2026-09-04"][0], 95.0)
 
 

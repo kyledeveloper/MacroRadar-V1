@@ -97,7 +97,8 @@ function HistoryChart({history,name,lang,format}:Props & {history:History}) {
     <div className="historyReading">
       <span>{sessions[selected]}</span>
       <strong>{row ? format(name,row.value,lang) : t.unavailable}</strong>
-      {row && row.quality!=='close' && <small>{t.historyEstimate}
+      {row?.quality==='revised' && <small>{t.historyRevised}</small>}
+      {row && (row.quality==='estimated'||row.quality==='estimated_limited') && <small>{t.historyEstimate}
         {row.quality==='estimated_limited' && ' · '+t.limitedCoverage}</small>}
     </div>
     <div className="historyPlot">
@@ -114,10 +115,10 @@ function HistoryChart({history,name,lang,format}:Props & {history:History}) {
           {[inset,height/2,height-inset].map(at=><line className="chartGrid" key={at} x1={0} x2={width} y1={at} y2={at}/>)}
           <path className="chartLine" d={line}/>
           {points.map((point,i)=>point && (point.quality!=='close' || (!points[i-1] && !points[i+1])) &&
-            <circle key={point.session} className={point.quality==='close'?'chartPoint':'chartEstimate'}
+            <circle key={point.session} className={point.quality==='close'||point.quality==='release'?'chartPoint':'chartEstimate'}
               cx={x(i)} cy={y(point.value)} r={3}/>)}
           <line className="chartCursor" x1={x(selected)} x2={x(selected)} y1={inset} y2={height-inset}/>
-          {row && <circle className={row.quality==='close'?'chartPoint':'chartEstimate'}
+          {row && <circle className={row.quality==='close'||row.quality==='release'?'chartPoint':'chartEstimate'}
             cx={x(selected)} cy={y(row.value)} r={4}/>}
         </svg>
         <input className="chartKeyboard" type="range" min={0} max={sessions.length-1} value={selected}

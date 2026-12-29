@@ -46,7 +46,7 @@ function calendarDayDiff(from:Date,to:Date){
 }
 
 const percentKeys=new Set<Name>(['rate10','tips','ivr','breadth','hv20',
-  'be10','be5y5y','unrate','ffr','cpi','corecpi','pce','corepce','erp']);
+  'be10','be5y5y','unrate','ffr','cpi','corecpi','pce','corepce','ip']);
 const bpKeys=new Set<Name>(['hy','spread','igoas']);
 const dollarKeys=new Set<Name>(['gex','flip','wti','gold','copper','fedbal','rrp']);
 const digitsByKey:Partial<Record<Name,number>>={
@@ -63,6 +63,7 @@ function formatted(key:Name,value:number|null,lang:Language,compact=false){
   if (percentKeys.has(key)) unit='%';
   else if (bpKeys.has(key)) unit=' bp';
   else if (key==='vrp') unit=' '+packs[lang].pts;
+  else if (key==='erp') unit=' pp';
   else if (key==='gex') unit='B';
   else if (key==='fedbal') unit='T';
   else if (key==='rrp') unit='B';
@@ -294,6 +295,8 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
         {(name==='ivr'||name==='breadth') && snapshot.pool.version &&
           <><dt>{t.revision}</dt><dd>{snapshot.pool.version}</dd></>}
         {m.change!==null && <><dt>Δ</dt><dd>{m.change>0?'+':''}{m.change.toLocaleString(lang)}</dd></>}
+        {name==='dxy' && m.momentum50d!==null && <><dt>{t.momentum50d}</dt>
+          <dd>{m.momentum50d>0?'+':''}{m.momentum50d.toLocaleString(lang)}%</dd></>}
         {(m.reason||m.status!=='fresh')&&<><dt>{t.reason}</dt>
           <dd>{message(lang,m.reason) || (m.status==='stale'?t.stale:t.unverified)}</dd></>}
       </dl>

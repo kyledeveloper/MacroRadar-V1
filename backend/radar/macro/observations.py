@@ -100,19 +100,15 @@ def release_time(value):
 def release_reading(now, source, observed, value, next_release, regime=None, **extra):
     """Reading whose freshness ends at the next scheduled publication.
 
-    ``observed`` is the publication date for monthly releases (it need not be
-    an NYSE session). For weekly series it is the reference-period date. The
-    next release boundary is a dated calendar value, never a guess from the
-    oldest observation.
+    ``observed`` is the publication date and need not be an NYSE session.
+    The last entry in a valid calendar may have no known next release.
     """
     local = to_ny_time(now)
     day = date.fromisoformat(observed)
     if day > local.date():
         raise ValueError("unfinished_observation")
-    if next_release is None:
-        raise ValueError("release_calendar_missing")
-    following = release_time(next_release)
-    if following <= now:
+    following = release_time(next_release) if next_release is not None else None
+    if following is not None and following <= now:
         current = False
         reason = "release_overdue"
     else:
@@ -121,7 +117,7 @@ def release_reading(now, source, observed, value, next_release, regime=None, **e
     return dict(value=number(value), source=source, observed_at=observed,
                 status="fresh" if current else "stale", reason=reason,
                 regime=regime if current else "UNAVAILABLE",
-                next_release_at=following.isoformat(), **extra)
+                next_release_at=following.isoformat() if following is not None else None, **extra)
 
 
 def read_state(path: Path):
