@@ -1,5 +1,5 @@
 """Offline backfill scheduling and persistence contracts."""
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -63,6 +63,37 @@ class BackfillTest(unittest.TestCase):
             start, end, expected, counts = backfill.run(self.root, monday, 4)
         self.assertEqual((start, end, expected, counts), ("2026-10-16", "2026-10-19", 2, {}))
         self.assertEqual(public.call_args.args[2], ["2026-10-16", "2026-10-19"])
+
+    def test_macro_v2_backfill_aligns_release_weekly_and_daily_sessions(self):
+        sessions = ["2026-09-01", "2026-09-04", "2026-09-08", "2026-09-11",
+                    "2026-10-02", "2026-10-09"]
+
+        def fetch(source, label, call, *args):
+            if label == "T10YIE":
+                return {"2026-09-04": 2.3, "2026-10-09": 2.4}
+            if label == "UNRATE":
+                return {"2025-08-01": 4.1, "2026-08-01": 4.2, "2026-09-01": 4.2}
+            if label == "ICSA":
+                return {"2026-09-05": 220.0}
+            if label == "NFCI":
+                return {"2026-09-04": -0.4}
+            if label == "DX-Y.NYB":
+                return {date(2026, 9, 4): 95.0}
+            return {}
+
+        rows = backfill._macro_rows("2026-09-01", sessions, fetch)
+        by_key = {}
+        for key, day, value, source, quality in rows:
+            by_key.setdefault(key, {})[day] = (value, quality)
+        self.assertEqual(by_key["be10"]["2026-09-04"][0], 2.3)
+        self.assertEqual(by_key["be10"]["2026-10-09"][0], 2.4)
+        self.assertEqual(by_key["unrate"]["2026-09-04"][0], 4.2)
+        self.assertEqual(by_key["unrate"]["2026-10-02"][0], 4.2)
+        self.assertNotIn("2026-10-14", by_key["unrate"])
+        # Saturday claims align to the next NYSE session; Labor Day shifts Monday to Tuesday.
+        self.assertEqual(by_key["claims"]["2026-09-08"][0], 220.0)
+        self.assertEqual(by_key["nfci"]["2026-09-04"][0], -0.4)
+        self.assertEqual(by_key["dxy"]["2026-09-04"][0], 95.0)
 
 
 if __name__ == "__main__":

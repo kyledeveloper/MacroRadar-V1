@@ -1,5 +1,8 @@
 export const names = [
-  'rate10','spread','vix','vix3m','ratio','pc','skew','vvix','hv20','vrp','ivr','hy','tips','move','breadth','gex','flip'
+  'rate10','spread','vix','vix3m','ratio','pc','skew','vvix','hv20','vrp','ivr','hy','tips','move','breadth','gex','flip',
+  'be10','be5y5y','igoas','nfci','dxy','wti','gold','copper',
+  'sahm','unrate','claims','ffr','fedbal','rrp','nfp',
+  'cpi','corecpi','pce','corepce','ip','sent','cape','erp'
 ] as const;
 export type Name = (typeof names)[number];
 export interface Crossing { price:number; direction:'neg_to_pos'|'pos_to_neg' }
@@ -47,6 +50,9 @@ export interface Reading {
   modelRegime?:string|null;
   analysis?:GexAnalysis;
   american?:AmericanComparison;
+  nextReleaseAt?:string|null;
+  referencePeriod?:string|null;
+  calendarVersion?:string|null;
 }
 
 export interface Snapshot {
@@ -168,6 +174,8 @@ function reading(input:unknown, allowEstimate=false, allowAnalysis=false):Readin
     regime:shown && m.status==='fresh' && !guarded ? text(m.regime) : null, reason:text(m.reason),
     change:shown ? finite(m.change) : null,
     spot:shown ? finite(m.spot) : null, included:shown ? count(m.included) : 0, rateAsOf:time(m.rate_asof),
+    nextReleaseAt:time(m.next_release_at), referencePeriod:time(m.reference_period),
+    calendarVersion:text(m.calendar_version),
   };
 }
 

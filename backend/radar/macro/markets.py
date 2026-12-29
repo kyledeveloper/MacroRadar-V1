@@ -3,12 +3,13 @@ import csv
 from datetime import date, datetime, timedelta, timezone
 import json
 import math
+from urllib.parse import quote
 from xml.etree import ElementTree
 
-from radar.core.market_sessions import latest_completed_session_date, to_ny_time
+from radar.core.market_sessions import is_nyse_trading_day, latest_completed_session_date, to_ny_time
 from radar.core.rates import RateCurve
 from radar.data import daily, http
-from .observations import missing, number, previous_sessions, reading
+from .observations import missing, number, previous_sessions, reading, release_reading
 
 
 _TENORS = {
@@ -68,13 +69,32 @@ def real_rate(now):
     return reading(now, "US Treasury TIPS", day, value, regime)
 
 
+def fred_series(series, first, *, low=-math.inf, high=math.inf, scale=1.0):
+    """Read one FRED CSV series with a strict header and range validation."""
+    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}&cosd={first}"
+    rows = csv.reader(http.get(url).decode("utf-8-sig").splitlines())
+    header = next(rows, None)
+    if not header or len(header) != 2 or header[1].strip() != series:
+        raise ValueError("wrong_fred_series")
+    values = {}
+    for row in rows:
+        if len(row) != 2:
+            raise ValueError("invalid_fred_row")
+        day, raw = row
+        if raw in ("", "."):
+            continue
+        parsed = date.fromisoformat(day)
+        if parsed.isoformat() != day or day in values:
+            raise ValueError("invalid_fred_date")
+        values[day] = number(raw, low, high) * scale
+    if not values:
+        raise ValueError("missing_fred_series")
+    return values
+
+
 def credit_rows(first):
-    data = http.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd={first}")
-    rows = csv.reader(data.decode("utf-8-sig").splitlines())
-    if next(rows, [None])[-1] != "BAMLH0A0HYM2":
-        raise ValueError("wrong_credit_series")
-    return {day: round(number(raw, 1, 30) * 100, 1)
-            for day, raw in rows if raw not in ("", ".")}
+    values = fred_series("BAMLH0A0HYM2", first, low=1, high=30)
+    return {day: round(value * 100, 1) for day, value in values.items()}
 
 
 def credit(now):
@@ -87,6 +107,329 @@ def credit(now):
     value = values[day]
     regime = "TIGHT" if value < 350 else "CAUTION" if value <= 500 else "DISTRESS"
     return reading(now, "FRED BAMLH0A0HYM2", day, value, regime)
+
+
+def _latest_day(values, up_to, *, trading=False):
+    eligible = [day for day in values if day <= up_to and (
+        not trading or is_nyse_trading_day(date.fromisoformat(day)))]
+    return max(eligible) if eligible else None
+
+
+def _fred_daily(now, series, source, *, low, high, digits=2, scale=1.0, regime=None, lookback=20):
+    completed = latest_completed_session_date(now)
+    first = date.fromisoformat(completed) - timedelta(days=lookback)
+    values = fred_series(series, first, low=low, high=high, scale=scale)
+    day = _latest_day(values, completed, trading=True)
+    if day is None:
+        raise ValueError("missing_fred_series")
+    value = round(values[day], digits)
+    return reading(now, source, day, value, regime(value) if callable(regime) else regime)
+
+
+def breakeven(now, series="T10YIE"):
+    if series not in ("T10YIE", "T5YIFR"):
+        raise ValueError("unknown_breakeven_series")
+    return _fred_daily(now, series, "FRED " + series, low=-2, high=15, digits=2)
+
+
+def ig_oas(now):
+    # FRED reports the ICE BofA index in percent; the dashboard presents bp.
+    return _fred_daily(now, "BAMLC0A0CM", "FRED BAMLC0A0CM", low=0.01, high=30,
+                       scale=100, digits=1)
+
+
+def fed_funds(now):
+    def stance(value):
+        if value < 2:
+            return "ACCOMMODATIVE"
+        if value > 3:
+            return "RESTRICTIVE"
+        return "NEUTRAL"
+    return _fred_daily(now, "DFF", "FRED DFF", low=0, high=30, digits=2, regime=stance)
+
+
+def reverse_repo(now):
+    return _fred_daily(now, "RRPONTSYD", "FRED RRPONTSYD", low=0, high=10000, digits=2)
+
+
+def yahoo_chart(symbol, period="6mo"):
+    ticker = quote(symbol, safe="")
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range={period}"
+    result = json.loads(http.get(url))["chart"]["result"][0]
+    if result["meta"]["symbol"] != symbol:
+        raise ValueError("wrong_chart_symbol")
+    return result
+
+
+_YAHOO_METRICS = {
+    "dxy": ("DX-Y.NYB", "Yahoo Finance DX-Y.NYB", 20, 200, 2),
+    "wti": ("CL=F", "Yahoo Finance CL=F", 1, 500, 2),
+    "gold": ("GC=F", "Yahoo Finance GC=F", 100, 10000, 2),
+    "copper": ("HG=F", "Yahoo Finance HG=F", 0.1, 50, 3),
+}
+
+
+def _yahoo_metric(now, key):
+    symbol, source, low, high, digits = _YAHOO_METRICS[key]
+    chart = yahoo_chart(symbol)
+    bars = daily.chart_bars(chart)
+    completed = latest_completed_session_date(now)
+    values = {}
+    for day, close in sorted(bars.items()):
+        if close is None or day.isoformat() > completed or not is_nyse_trading_day(day):
+            continue
+        values[day] = number(close, low, high)
+    if not values:
+        raise ValueError("missing_chart_series")
+    days = sorted(values)
+    last = days[-1]
+    value = round(values[last], digits)
+    previous = values[days[-2]] if len(days) > 1 else None
+    change = round(value - previous, digits) if previous is not None else None
+    change_pct = round((value / previous - 1) * 100, 2) if previous else None
+    extra = dict(change=change, change_pct=change_pct)
+    if key == "dxy":
+        momentum = None
+        if len(days) >= 51:
+            momentum = round((values[last] / values[days[-51]] - 1) * 100, 2)
+            extra["momentum_50d"] = momentum
+        if momentum is None:
+            regime = "DOLLAR_FLAT"
+        else:
+            regime = "DOLLAR_STRENGTHENING" if momentum > 1 else (
+                "DOLLAR_WEAKENING" if momentum < -1 else "DOLLAR_FLAT")
+    elif key == "wti":
+        regime = "OIL_SOFT" if value < 60 else "OIL_INFLATION_PRESSURE" if value > 90 else "OIL_NORMAL"
+    else:
+        regime = "FLAT" if change is None or abs(change) < 10 ** -digits else (
+            "RISING" if change > 0 else "FALLING")
+    return reading(now, source, last.isoformat(), value, regime, **extra)
+
+
+def fx(now):
+    return _yahoo_metric(now, "dxy")
+
+
+def commodity(now, key):
+    if key not in ("wti", "gold", "copper"):
+        raise ValueError("unknown_commodity")
+    return _yahoo_metric(now, key)
+
+
+def _weekly(now, calendar, key, series, source, *, low, high, digits, scale=1.0, regime=None):
+    if calendar is None:
+        raise ValueError("release_calendar_missing")
+    if calendar.expired(now):
+        raise ValueError("release_calendar_expired")
+    local = to_ny_time(now).date().isoformat()
+    first = date.fromisoformat(local) - timedelta(days=400)
+    values = fred_series(series, first, low=low, high=high, scale=scale)
+    day = _latest_day(values, local)
+    if day is None:
+        raise ValueError("missing_fred_series")
+    following = calendar.weekly_next(key, day)
+    label = None
+    if callable(regime):
+        label = regime(values, day)
+    elif regime is not None:
+        label = regime
+    item = release_reading(now, source, day, round(values[day], digits), following, label,
+                           reference_period=day, calendar_version=calendar.version)
+    return item, values, day
+
+
+def nfci(now, calendar):
+    item, _, _ = _weekly(now, calendar, "nfci", "NFCI", "FRED NFCI", low=-5, high=5, digits=3)
+    return item
+
+
+def initial_claims(now, calendar):
+    item, _, _ = _weekly(now, calendar, "claims", "ICSA", "FRED ICSA", low=0, high=10_000_000,
+                         digits=1, scale=1 / 1000)
+    return item
+
+
+def fed_balance(now, calendar):
+    def regime(values, day):
+        days = sorted(values)
+        index = days.index(day)
+        if index < 13:
+            raise ValueError("insufficient_history")
+        change = values[day] - values[days[index - 13]]
+        if change > 0.005:
+            return "BALANCE_SHEET_EXPANDING"
+        if change < -0.005:
+            return "BALANCE_SHEET_CONTRACTING"
+        return "BALANCE_SHEET_FLAT"
+
+    item, values, day = _weekly(now, calendar, "fedbal", "WALCL", "FRED WALCL", low=0,
+                                high=20_000_000, digits=3, scale=1 / 1_000_000, regime=regime)
+    days = sorted(day_key for day_key in values if day_key <= day)
+    index = days.index(day)
+    if index >= 13:
+        item["change_13w"] = round(values[day] - values[days[index - 13]], 3)
+    return item
+
+
+def _monthly(now, calendar, key, series, source, *, low, high, digits, compute):
+    if calendar is None:
+        raise ValueError("release_calendar_missing")
+    if calendar.expired(now):
+        raise ValueError("release_calendar_expired")
+    current, following = calendar.release_for(key, now)
+    if following is None:
+        raise ValueError("release_calendar_exhausted")
+    first = current.period - timedelta(days=800)
+    values = fred_series(series, first, low=low, high=high)
+    eligible = {day: value for day, value in values.items() if day <= current.period.isoformat()}
+    if not eligible:
+        raise ValueError("missing_fred_series")
+    latest = max(eligible)
+    if latest < current.period.isoformat():
+        raise ValueError("release_not_published")
+    if max(values) > current.period.isoformat():
+        raise ValueError("release_calendar_outdated")
+    result = compute(eligible, current.period)
+    if isinstance(result, tuple):
+        value, change = result
+    else:
+        value, change = result, None
+    item = release_reading(now, source, current.release_date, round(value, digits), following.release_at,
+                           reference_period=current.period.isoformat(),
+                           calendar_version=calendar.version)
+    if change is not None:
+        item["change"] = round(change, digits)
+    return item
+
+
+def _level(eligible, period):
+    return eligible[period.isoformat()]
+
+
+def _yoy(eligible, period):
+    previous = period.replace(year=period.year - 1).isoformat()
+    base = eligible.get(previous)
+    if base is None or base <= 0:
+        raise ValueError("missing_prior_year")
+    return (eligible[period.isoformat()] / base - 1) * 100
+
+
+def _nfp(eligible, period):
+    latest = eligible[period.isoformat()]
+    previous_period = (period - timedelta(days=1)).replace(day=1)
+    previous = eligible.get(previous_period.isoformat())
+    if previous is None:
+        raise ValueError("missing_previous_month")
+    return latest, latest - previous
+
+
+def sahm(now, calendar):
+    return _monthly(now, calendar, "sahm", "SAHMREALTIME", "FRED SAHMREALTIME",
+                    low=-2, high=5, digits=2, compute=_level)
+
+
+def unemployment(now, calendar):
+    return _monthly(now, calendar, "unrate", "UNRATE", "FRED UNRATE",
+                    low=0, high=30, digits=1, compute=_level)
+
+
+def payrolls(now, calendar):
+    return _monthly(now, calendar, "nfp", "PAYEMS", "FRED PAYEMS",
+                    low=0, high=500_000, digits=0, compute=_nfp)
+
+
+def cpi_yoy(now, calendar):
+    return _monthly(now, calendar, "cpi", "CPIAUCSL", "FRED CPIAUCSL",
+                    low=1, high=10_000, digits=2, compute=_yoy)
+
+
+def core_cpi_yoy(now, calendar):
+    return _monthly(now, calendar, "corecpi", "CPILFESL", "FRED CPILFESL",
+                    low=1, high=10_000, digits=2, compute=_yoy)
+
+
+def pce_yoy(now, calendar):
+    return _monthly(now, calendar, "pce", "PCEPI", "FRED PCEPI",
+                    low=0.1, high=10_000, digits=2, compute=_yoy)
+
+
+def core_pce_yoy(now, calendar):
+    return _monthly(now, calendar, "corepce", "PCEPILFE", "FRED PCEPILFE",
+                    low=0.1, high=10_000, digits=2, compute=_yoy)
+
+
+def industrial_production(now, calendar):
+    return _monthly(now, calendar, "ip", "INDPRO", "FRED INDPRO",
+                    low=1, high=10_000, digits=2, compute=_yoy)
+
+
+def sentiment(now, calendar):
+    return _monthly(now, calendar, "sent", "UMCSENT", "FRED UMCSENT",
+                    low=0, high=200, digits=1, compute=_level)
+
+
+CAPE_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500/main/data/data.csv"
+
+
+def cape_rows():
+    """Shiller PE10 from the reviewed monthly mirror of Shiller's workbook."""
+    reader = csv.DictReader(http.get(CAPE_URL).decode("utf-8-sig").splitlines())
+    if not reader.fieldnames or "Date" not in reader.fieldnames or "PE10" not in reader.fieldnames:
+        raise ValueError("wrong_cape_series")
+    values = {}
+    for row in reader:
+        raw = row.get("PE10")
+        if raw in (None, ""):
+            continue
+        day = row.get("Date") or ""
+        parsed = date.fromisoformat(day)
+        if parsed.isoformat() != day or day in values:
+            raise ValueError("invalid_cape_date")
+        values[day] = number(raw, 1, 1000)
+    if not values:
+        raise ValueError("missing_cape_series")
+    return values
+
+
+def _cape_release(now, calendar):
+    if calendar is None:
+        raise ValueError("release_calendar_missing")
+    if calendar.expired(now):
+        raise ValueError("release_calendar_expired")
+    current, following = calendar.release_for("cape", now)
+    if following is None:
+        raise ValueError("release_calendar_exhausted")
+    values = cape_rows()
+    day = current.period.isoformat()
+    if day not in values:
+        raise ValueError("release_not_published" if max(values) < day else "release_calendar_outdated")
+    if max(values) > day:
+        raise ValueError("release_calendar_outdated")
+    return current, following, values[day]
+
+
+def shiller_cape(now, calendar):
+    current, following, value = _cape_release(now, calendar)
+    return release_reading(now, "Shiller PE10 (datasets/s-and-p-500)", current.release_date,
+                           round(value, 2), following.release_at,
+                           reference_period=current.period.isoformat(),
+                           calendar_version=calendar.version)
+
+
+def equity_risk_premium(now, calendar):
+    current, following, cape = _cape_release(now, calendar)
+    first = current.period - timedelta(days=45)
+    tenors = fred_series("DGS10", first, low=0, high=30)
+    day = _latest_day(tenors, current.period.isoformat(), trading=True)
+    if day is None:
+        raise ValueError("missing_ten_year")
+    ten_year = tenors[day]
+    value = 100 / cape - ten_year
+    return release_reading(now, "Shiller PE10 / FRED DGS10", current.release_date, round(value, 2),
+                           following.release_at, regime=None,
+                           reference_period=current.period.isoformat(),
+                           calendar_version=calendar.version,
+                           cape_used=round(cape, 2), ten_year=round(ten_year, 2))
 
 
 def _chart(symbol, period):
@@ -141,4 +484,3 @@ def premium(now, vix, hv):
     value = round(vix["value"] - hv["value"], 2)
     regime = "RICH_PREMIUM" if value > 3 else "BALANCED" if value >= 0 else "NEGATIVE_VRP"
     return reading(now, source, hv["observed_at"], value, regime, require_latest=True, eod=True)
-

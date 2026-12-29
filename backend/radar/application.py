@@ -1,12 +1,12 @@
 """Public projection of the latest complete publication, with freshness checked on every read."""
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from .core import study
 from .core.market_sessions import (
     is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close,
     to_ny_time,
 )
-from .macro import cboe, extreme_fear, markets
+from .macro import catalog, cboe, extreme_fear, markets, release_calendar
 from .demo import example
 from .data.history import KEYS
 from .data.store import collector_status, publish, read
@@ -99,9 +99,64 @@ def _current_spy(m, now):
     return m
 
 
-def _current(key, m, now):
+def _stale(m, reason):
+    return dict(m, status="stale", reason=reason, regime="UNAVAILABLE")
+
+
+def _release_current(key, m, now, calendar):
+    if calendar is None:
+        return _stale(m, "release_calendar_invalid")
+    if calendar.expired(now):
+        return _stale(m, "release_calendar_expired")
+    stamp = m.get("observed_at")
+    if not isinstance(stamp, str) or not stamp:
+        return missing("unavailable")
+    try:
+        observed = date.fromisoformat(stamp)
+    except ValueError:
+        return _stale(m, "release_calendar_missing")
+    if observed > to_ny_time(now).date():
+        return missing("unavailable")
+    boundary_raw = m.get("next_release_at")
+    try:
+        boundary = datetime.fromisoformat(boundary_raw)
+    except (TypeError, ValueError):
+        return _stale(m, "release_calendar_missing")
+    if boundary.tzinfo is None:
+        return _stale(m, "release_calendar_missing")
+    if m.get("calendar_version") != calendar.version:
+        return _stale(m, "release_calendar_changed")
+    if key in catalog.MONTHLY_KEYS:
+        try:
+            expected, following = calendar.release_for(key, now)
+        except ValueError as exc:
+            return _stale(m, str(exc))
+        if following is None:
+            return _stale(m, "release_calendar_exhausted")
+        if (m.get("reference_period") != expected.period.isoformat()
+                or stamp != expected.release_date or boundary <= now
+                or boundary != following.release_at):
+            return _stale(m, "release_overdue")
+        return m
+    if boundary <= now:
+        return _stale(m, "release_overdue")
+    if key in catalog.WEEKLY_KEYS:
+        try:
+            expected = calendar.weekly_next(key, observed)
+        except ValueError as exc:
+            return _stale(m, str(exc))
+        if expected != boundary:
+            return _stale(m, "release_calendar_changed")
+    return m
+
+
+def _current(key, m, now, calendar=None):
     if key in ("gex", "flip"):
         return _current_spy(m, now)
+    if key in catalog.RELEASE_KEYS:
+        if m.get("status") != "fresh" or m.get("value") is None:
+            return m
+        return _release_current(key, m, now, calendar)
     if m.get("status") != "fresh" or m.get("value") is None:
         return m
     stamp = m.get("observed_at")
@@ -199,8 +254,24 @@ def _legacy(state, m):
                    spy_gex_quality=m["gex"].get("quality"), spy_gex_source=m["gex"]["source"],
                    spy_gex_fetched_at=m["gex"].get("fetched_at"),
                    spy_gex_observed_at=m["gex"].get("observed_at"))
+    macro = dict(
+        inflation=dict(breakeven_10y=val("be10"), breakeven_5y5y=val("be5y5y"),
+                       cpi_yoy=val("cpi"), core_cpi_yoy=val("corecpi"),
+                       pce_yoy=val("pce"), core_pce_yoy=val("corepce")),
+        credit=dict(ig_oas_bps=val("igoas"), financial_conditions=val("nfci")),
+        cross_asset=dict(dollar_index=val("dxy"), wti=val("wti"), gold=val("gold"),
+                         copper=val("copper")),
+        labor=dict(sahm=val("sahm"), unemployment_rate=val("unrate"),
+                   initial_claims_thousands=val("claims"), nonfarm_payrolls_thousands=val("nfp")),
+        policy=dict(effective_fed_funds_rate=val("ffr"), fed_balance_trillions=val("fedbal"),
+                    reverse_repo_billions=val("rrp")),
+        growth=dict(industrial_production_yoy=val("ip"), consumer_sentiment=val("sent")),
+        valuation=dict(shiller_cape=val("cape"), equity_risk_premium=val("erp")),
+        quality={key: quality(key) for key in catalog.NEW_KEYS},
+    )
     return dict(yield_curve=_curve(state,m), vix_structure=vix, skew_index=skew,
-                extended_macro=dict(tier1_volatility=vol, tier2_liquidity=liquidity, tier3_breadth=breadth))
+                extended_macro=dict(tier1_volatility=vol, tier2_liquidity=liquidity,
+                                    tier3_breadth=breadth, tier4_macro=macro))
 
 
 def dashboard(root, now, mode="live"):
@@ -209,7 +280,24 @@ def dashboard(root, now, mode="live"):
     metrics = {key: state["metrics"].get(key, default) for key in KEYS}
     pool = state.get("pool", EMPTY_POOL)
     if mode != "demo":
-        metrics = {key: _current(key, item, now) for key, item in metrics.items()}
+        try:
+            calendar = release_calendar.load()
+        except (OSError, ValueError):
+            calendar = None
+        metrics = {key: _current(key, item, now, calendar) for key, item in metrics.items()}
+        if calendar is not None and not calendar.expired(now):
+            for key in catalog.MONTHLY_KEYS:
+                if metrics[key].get("next_release_at"):
+                    # Keep a missed/expired boundary visible; do not replace it
+                    # with the following release and hide an overdue reading.
+                    continue
+                try:
+                    _, following = calendar.release_for(key, now)
+                except ValueError:
+                    continue
+                if following is not None:
+                    metrics[key] = dict(metrics[key],
+                                        next_release_at=following.release_at.isoformat())
         if metrics["ratio"]["status"] == "fresh" and not cboe.synchronized(now, metrics["vix"], metrics["vix3m"]):
             metrics["ratio"] = missing("quote_mismatch")
         if pool.get("iv_series") != SERIES and (
@@ -218,4 +306,3 @@ def dashboard(root, now, mode="live"):
             metrics["ivr"] = missing("iv_method_changed")
     return dict(schema_version=2, study=study.summarize(state.get("observations", []), now, outside=state.get("outside", 0)), timestamp=state.get("timestamp"), mode=mode,
                 collector=collector_status(root, now) if mode == "live" else None, pool=pool, metrics=metrics, **_legacy(state,metrics))
-

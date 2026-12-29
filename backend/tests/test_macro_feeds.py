@@ -1,5 +1,5 @@
 """Offline end-to-end contracts for independent macro feeds."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.client import IncompleteRead
 import json
 import math
@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from radar.core.market_sessions import is_nyse_trading_day
 from radar.core.rates import RateCurve
 from radar.macro import FeedSchedule, collect
 
@@ -47,7 +48,10 @@ class Feeds:
                     b'<BC_3MONTH>4</BC_3MONTH><TC_10YEAR>1.84</TC_10YEAR>'
                     b'</properties></content></entry></feed>')
         if "fredgraph" in url:
-            return b"observation_date,BAMLH0A0HYM2\n2026-10-08,3.91\n2026-10-09,.\n"
+            series = url.split("id=")[1].split("&")[0]
+            return self.fred(series)
+        if "raw.githubusercontent.com/datasets/s-and-p-500" in url:
+            return b"Date,SP500,PE10\n2026-10-01,7400,38.30\n"
         if "daily_prices" in url:
             if "SKEW" in url:
                 return b"DATE,CLOSE\n10/08/2026,138\n10/09/2026,139"
@@ -72,6 +76,9 @@ class Feeds:
         if "MOVE" in url:
             meta = {"symbol": "^MOVE", "regularMarketPrice": 93.22, "regularMarketTime": stamp(DATES[-1])}
             return encoded({"chart": {"result": [{"meta": meta}]}})
+        for symbol in ("DX-Y.NYB", "CL%3DF", "GC%3DF", "HG%3DF"):
+            if symbol in url:
+                return encoded({"chart": {"result": [self.yahoo_bars(symbol)]}})
         if "/SPY" in url:
             prices = [500 * math.exp(i % 2 * .01) for i in range(len(self.bars))]
             if self.null_last_close:
@@ -80,6 +87,76 @@ class Feeds:
                 "timestamp": list(map(stamp, self.bars)),
                 "indicators": {"quote": [{"close": prices}], "adjclose": [{"adjclose": [1] * 21}]}}]}})
         raise AssertionError(url)
+
+    def fred(self, series):
+        if series == "BAMLH0A0HYM2":
+            return b"observation_date,BAMLH0A0HYM2\n2026-10-08,3.91\n2026-10-09,.\n"
+        daily = {
+            "T10YIE": [(DATES[-1], "2.30")],
+            "T5YIFR": [(DATES[-1], "2.25")],
+            "BAMLC0A0CM": [(DATES[-1], "0.96")],
+            "DFF": [(DATES[-1], "4.14")],
+            "RRPONTSYD": [(DATES[-1], "320.5")],
+            "NFCI": [("2026-10-02", "-0.42")],
+            "ICSA": [("2026-10-03", "221000")],
+            "DGS10": [("2026-09-30", "4.02"), ("2026-10-01", "4.03")],
+        }
+        if series in daily:
+            rows = daily[series]
+        elif series == "WALCL":
+            days = []
+            current = date(2026, 10, 7)
+            while len(days) < 14:
+                days.append(current.isoformat())
+                current -= timedelta(days=7)
+            days.reverse()
+            rows = [(day, str(6_800_000 - index * 7_000)) for index, day in enumerate(days)]
+        else:
+            months = []
+            ends = {
+                "SAHMREALTIME": date(2026, 9, 1), "UNRATE": date(2026, 9, 1),
+                "PAYEMS": date(2026, 9, 1), "UMCSENT": date(2026, 9, 1),
+                "CPIAUCSL": date(2026, 8, 1), "CPILFESL": date(2026, 8, 1),
+                "PCEPI": date(2026, 8, 1), "PCEPILFE": date(2026, 8, 1),
+                "INDPRO": date(2026, 8, 1),
+            }
+            current = date(2025, 7, 1)
+            while current <= ends[series]:
+                months.append(current)
+                current = (current.replace(day=28) + timedelta(days=4)).replace(day=1)
+            bases = {
+                "SAHMREALTIME": (0.10, 0.0), "UNRATE": (4.2, 0.0),
+                "PAYEMS": (158400, 50), "CPIAUCSL": (320, 1),
+                "CPILFESL": (300, 1), "PCEPI": (120, 0.4), "PCEPILFE": (116, 0.35),
+                "INDPRO": (100, 0.2), "UMCSENT": (76.5, 0.0),
+            }
+            if series not in bases:
+                raise AssertionError(series)
+            base, step = bases[series]
+            rows = [(day.isoformat(), str(base + index * step)) for index, day in enumerate(months)]
+        return ("observation_date," + series + "\n" + "\n".join(
+            day + "," + raw for day, raw in rows) + "\n").encode()
+
+    def yahoo_bars(self, symbol):
+        days = []
+        current = date.fromisoformat(DATES[-1])
+        while len(days) < 130:
+            if current.weekday() < 5 and is_nyse_trading_day(current):
+                days.append(current)
+            current -= timedelta(days=1)
+        days.reverse()
+        specs = {
+            "DX-Y.NYB": ("DX-Y.NYB", 94.0, 4.4 / 129),
+            "CL%3DF": ("CL=F", 80.0, (72.5 - 80.0) / 129),
+            "GC%3DF": ("GC=F", 2400.0, (2650.0 - 2400.0) / 129),
+            "HG%3DF": ("HG=F", 5.0, (4.52 - 5.0) / 129),
+        }
+        name, base, step = specs[symbol]
+        closes = [round(base + index * step, 4) for index in range(len(days))]
+        return {"meta": {"symbol": name, "regularMarketPrice": closes[-1],
+                         "regularMarketTime": stamp(DATES[-1])},
+                "timestamp": [stamp(day.isoformat()) for day in days],
+                "indicators": {"quote": [{"close": closes}]}}
 
 
 class MacroFeeds(unittest.TestCase):

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import api, backfill, collector
 from .data.history import KEYS
+from .macro.catalog import MONTHLY_KEYS, WEEKLY_KEYS
 
 
 def main():
@@ -43,7 +44,12 @@ def main():
         start, end, expected, counts = backfill.run(root, datetime.now(timezone.utc), args.days, symbols)
         print(f"{start} – {end} ({expected} NYSE sessions)")
         for key in KEYS:
-            print(f"{key}: {counts.get(key, 0)}/{expected}")
+            if key in MONTHLY_KEYS:
+                print(f"{key}: {counts.get(key, 0)} releases")
+            elif key in WEEKLY_KEYS:
+                print(f"{key}: {counts.get(key, 0)} sessions")
+            else:
+                print(f"{key}: {counts.get(key, 0)}/{expected}")
     else:
         if args.interval < 60:
             parser.error("--interval must be at least 60 seconds")
@@ -59,4 +65,3 @@ if __name__ == "__main__":
         raise SystemExit("Another collector or import is running")
     except ValueError as error:
         raise SystemExit(str(error))
-

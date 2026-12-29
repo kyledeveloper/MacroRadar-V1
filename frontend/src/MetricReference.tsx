@@ -27,6 +27,14 @@ export function HealthReference({name,lang,format}:Props) {
     {name==='flip' && <p>{t.healthFlipContext}</p>}
     {name==='ratio' && <p>{t.healthRatioContext}</p>}
     {name==='gex' && <p>{t.healthGexContext}</p>}
+    {name==='erp' && <p>{t.healthErpContext}</p>}
+    {name==='nfci' && <p>{t.healthNfciContext}</p>}
+    {name==='ffr' && <p>{t.healthFfrContext}</p>}
+    {name==='fedbal' && <p>{t.healthFedbalContext}</p>}
+    {name==='dxy' && <p>{t.healthDxyContext}</p>}
+    {name==='cape' && <p>{t.healthCapeContext}</p>}
+    {name==='sahm' && <p>{t.healthSahmContext}</p>}
+    {name==='igoas' && <p>{t.healthIgoasContext}</p>}
   </div>;
 }
 

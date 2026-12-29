@@ -8,7 +8,8 @@ from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
 from radar.core.market_sessions import (
-    is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
+    NY_TZ, is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date,
+    session_close, to_ny_time,
 )
 
 
@@ -81,6 +82,46 @@ def reading(now, source, observed, value, regime=None, *, require_latest=False, 
                 status="fresh" if current else "stale",
                 reason=None if current else "observation_not_current_session",
                 regime=regime if current else "UNAVAILABLE", **extra)
+
+
+def release_time(value):
+    """Normalize a dated or timestamped release boundary to aware New York time."""
+    if isinstance(value, datetime):
+        stamp = value
+    elif isinstance(value, str) and len(value) == 10:
+        stamp = datetime.combine(date.fromisoformat(value), time(0, 0), tzinfo=NY_TZ)
+    else:
+        stamp = datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=NY_TZ)
+    return to_ny_time(stamp)
+
+
+def release_reading(now, source, observed, value, next_release, regime=None, **extra):
+    """Reading whose freshness ends at the next scheduled publication.
+
+    ``observed`` is the publication date for monthly releases (it need not be
+    an NYSE session). For weekly series it is the reference-period date. The
+    next release boundary is a dated calendar value, never a guess from the
+    oldest observation.
+    """
+    local = to_ny_time(now)
+    day = date.fromisoformat(observed)
+    if day > local.date():
+        raise ValueError("unfinished_observation")
+    if next_release is None:
+        raise ValueError("release_calendar_missing")
+    following = release_time(next_release)
+    if following <= now:
+        current = False
+        reason = "release_overdue"
+    else:
+        current = True
+        reason = None
+    return dict(value=number(value), source=source, observed_at=observed,
+                status="fresh" if current else "stale", reason=reason,
+                regime=regime if current else "UNAVAILABLE",
+                next_release_at=following.isoformat(), **extra)
 
 
 def read_state(path: Path):

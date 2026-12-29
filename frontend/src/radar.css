@@ -217,3 +217,20 @@ dialog article { padding:clamp(16px,4vw,30px) }
 .metricReference .referenceLabel.health-good { color:#006857 }
 .metricReference .referenceLabel.health-caution { color:#8e5009 }
 .metricReference .referenceLabel.health-risk { color:#9f2417 }
+
+.calendar { margin-top: 28px; overflow: hidden }
+.calendar .sectionHead { margin: 0; padding: 18px 22px 13px; border-bottom: 1px solid #edf0f1 }
+.calendarScroll { overflow-x: auto }
+.calendar table { width: 100%; border-collapse: collapse; font-size: 13px }
+.calendar th, .calendar td { padding: 10px 16px; text-align: right; white-space: nowrap; border-top: 1px solid #edf0f1 }
+.calendar thead th { color: var(--sub); font-weight: 600; font-size: 12px; background: #f7faf9; border-top: 0 }
+.calendar tbody th { text-align: left; font-weight: 550; background: white }
+.calendar tbody th b { display: block; margin-top: 2px; font: 500 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  color: var(--sub); letter-spacing: .4px }
+.calendar tbody td:first-of-type { color: var(--sub) }
+.calendarStatus { display: block; margin-top: 2px; font-size: 10px; color: var(--sub) }
+.calendarStatus.caution { color: #8e5009 }
+@media(max-width:520px) {
+  .calendar .sectionHead { padding: 16px 18px 12px }
+  .calendar th, .calendar td { padding: 9px 12px }
+}

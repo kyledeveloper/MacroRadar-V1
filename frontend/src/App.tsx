@@ -1,20 +1,30 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {Activity, ArrowUpRight, ChevronDown, CircleAlert, Clock3, Globe2, Landmark,
-  Layers3, Radar, RefreshCw, ScanLine, X} from 'lucide-react';
+import {Activity, ArrowUpRight, BriefcaseBusiness, CalendarDays, ChevronDown, CircleAlert, Clock3,
+  Flame, Gauge, Globe2, Landmark, Layers3, Radar, RefreshCw, Scale, ScanLine, X} from 'lucide-react';
 import {packs, message, type Language} from './i18n';
 import {bandHealth, type Health} from './health';
 import {HealthReference, MetricHistory} from './MetricReference';
-import {load, type Name, type Reading, type Snapshot} from './snapshot';
+import {load, names, type Name, type Reading, type Snapshot} from './snapshot';
 
 const sections = [
   ['vol',Activity,['vix','vix3m','ratio','pc','skew','vvix']],
   ['credit',Landmark,['rate10','spread','tips','hy','move']],
   ['equities',Layers3,['ivr','breadth','hv20','vrp']],
+  ['macroInflation',Flame,['be10','be5y5y','cpi','corecpi','pce','corepce']],
+  ['macroCredit',Landmark,['igoas','nfci']],
+  ['crossAsset',Globe2,['dxy','wti','gold','copper']],
+  ['macroLabor',BriefcaseBusiness,['sahm','unrate','claims','nfp','ip','sent']],
+  ['macroPolicy',Gauge,['ffr','fedbal','rrp']],
+  ['macroValuation',Scale,['cape','erp']],
 ] as const;
 const tickers:Record<Name,string>={
   vix:'VIX', vix3m:'VIX3M', hv20:'SPY · HV20', ratio:'VIX / VIX3M', pc:'P/C · 10D', skew:'SKEW', vvix:'VVIX',
   rate10:'UST 10Y', spread:'10Y − 2Y',tips:'TIPS 10Y',hy:'HY OAS',move:'MOVE',
   ivr:'IVR · 30D',breadth:'> 50 DMA',vrp:'VIX − HV20',gex:'SPY · GEX',flip:'SPY · FLIP',
+  be10:'T10YIE',be5y5y:'T5YIFR',igoas:'IG OAS',nfci:'NFCI',
+  dxy:'DXY',wti:'WTI',gold:'GOLD',copper:'COPPER',
+  sahm:'SAHM',unrate:'UNRATE',claims:'ICSA',ffr:'DFF',fedbal:'WALCL',rrp:'RRP',nfp:'PAYEMS',
+  cpi:'CPI',corecpi:'CORE CPI',pce:'PCE',corepce:'CORE PCE',ip:'INDPRO',sent:'UMCSENT',cape:'CAPE',erp:'ERP',
 };
 const healthKeys={good:'health_good',caution:'health_caution',risk:'health_risk'} as const;
 const healthOrder:Health[]=['good','caution','risk'];
@@ -26,14 +36,41 @@ function dateLabel(raw:string|null,lang:Language){
     hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'short'});
 }
 
+function referenceNow(snapshot:Snapshot){
+  return snapshot.mode==='demo' && snapshot.timestamp?new Date(snapshot.timestamp):new Date();
+}
+
+function calendarDayDiff(from:Date,to:Date){
+  const start=(day:Date)=>new Date(day.getFullYear(),day.getMonth(),day.getDate()).getTime();
+  return Math.round((start(to)-start(from))/86400000);
+}
+
+const percentKeys=new Set<Name>(['rate10','tips','ivr','breadth','hv20',
+  'be10','be5y5y','unrate','ffr','cpi','corecpi','pce','corepce','erp']);
+const bpKeys=new Set<Name>(['hy','spread','igoas']);
+const dollarKeys=new Set<Name>(['gex','flip','wti','gold','copper','fedbal','rrp']);
+const digitsByKey:Partial<Record<Name,number>>={
+  gex:4,rate10:3,tips:3,ratio:3,claims:1,nfp:0,fedbal:3,rrp:2,cape:1,
+  unrate:1,ip:1,sent:1,igoas:1,
+};
 function formatted(key:Name,value:number|null,lang:Language,compact=false){
   if (value===null) return '—';
   const sign=(key==='gex'||key==='vrp'||key==='spread') && value>0?'+':'';
-  const digits=key==='gex'?4:key==='rate10'||key==='tips'||key==='ratio'?3:2;
-  const num=Math.abs(value).toLocaleString(lang,{minimumFractionDigits:compact?0:2, maximumFractionDigits:digits});
-  const unit=['rate10','tips','ivr','breadth','hv20'].includes(key)?'%':
-    key==='hy'||key==='spread'?' bp':key==='vrp'?' '+packs[lang].pts:key==='gex'?'B':'';
-  return (value<0?'−':sign)+(key==='gex'||key==='flip'?'$':'')+num+unit;
+  const digits=digitsByKey[key]??2;
+  const num=Math.abs(value).toLocaleString(lang,{minimumFractionDigits:compact?0:Math.min(2,digits),
+    maximumFractionDigits:digits});
+  let unit='';
+  if (percentKeys.has(key)) unit='%';
+  else if (bpKeys.has(key)) unit=' bp';
+  else if (key==='vrp') unit=' '+packs[lang].pts;
+  else if (key==='gex') unit='B';
+  else if (key==='fedbal') unit='T';
+  else if (key==='rrp') unit='B';
+  else if (key==='claims'||key==='nfp') unit='K';
+  else if (key==='cape') unit='×';
+  else if (key==='sahm') unit=' pp';
+  const prefix=dollarKeys.has(key)?'$':'';
+  return (value<0?'−':sign)+prefix+num+unit;
 }
 
 function Tag({name,reading,lang}:{name:Name,reading:Reading,lang:Language}){
@@ -185,10 +222,47 @@ function Coverage({snapshot,lang}:Props){
   </section>;
 }
 
+function EconomicCalendar({snapshot,lang}:Props){
+  const t=packs[lang];
+  const now=referenceNow(snapshot);
+  const at=(value:string|null|undefined)=>{
+    const parsed=value?Date.parse(value):NaN;
+    return Number.isFinite(parsed)?parsed:Number.POSITIVE_INFINITY;
+  };
+  const rows=names.map(key=>({key,reading:snapshot.metrics[key]}))
+    .filter(({reading})=>!!reading.nextReleaseAt||!!reading.referencePeriod)
+    .sort((a,b)=>at(a.reading.nextReleaseAt)-at(b.reading.nextReleaseAt));
+  if(!rows.length) return null;
+  return <section className="calendar">
+    <div className="sectionHead"><h2><CalendarDays size={19}/>{t.economicCalendar}</h2><small>{t.calendarHint}</small></div>
+    <div className="calendarScroll"><table>
+      <thead><tr><th>{t.calendarIndicator}</th><th>{t.calendarLastRelease}</th>
+        <th>{t.calendarActual}</th><th>{t.calendarNextRelease}</th></tr></thead>
+      <tbody>{rows.map(({key,reading})=><tr key={key}>
+        <th scope="row">{t[key]}<b>{tickers[key]}</b></th>
+        <td>{dateLabel(reading.observed_at,lang)}</td>
+        <td>{formatted(key,reading.value,lang)}
+          {reading.status!=='fresh' && <small className="calendarStatus">{t[reading.status]}</small>}</td>
+        <td>{reading.nextReleaseAt?dateLabel(reading.nextReleaseAt,lang):'—'}
+          {!!reading.nextReleaseAt && Date.parse(reading.nextReleaseAt)<=now.getTime() &&
+            <small className="calendarStatus caution">{t.releaseDue}</small>}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </section>;
+}
+
 function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
   const t=packs[lang], m=snapshot.metrics[name];
   const ref=useRef<HTMLDialogElement>(null);
   useEffect(()=>{ref.current?.showModal();},[]);
+  const now=referenceNow(snapshot);
+  const releaseAt=m.nextReleaseAt?new Date(m.nextReleaseAt):null;
+  const releaseDays=releaseAt && Number.isFinite(releaseAt.getTime())
+    ? calendarDayDiff(now,releaseAt) : null;
+  const releaseDue=releaseAt!==null && Number.isFinite(releaseAt.getTime()) && releaseAt.getTime()<=now.getTime();
+  const releaseRelative=releaseDays===null?null:
+    releaseDue?t.releaseDue:
+    releaseDays>0?t.nextReleaseIn.replace('{days}',String(releaseDays)):t.releaseToday;
   return <dialog aria-labelledby="detail-title" ref={ref} onClose={close}
     onClick={e=>{if(e.target===ref.current) ref.current.close();}}>
     <article>
@@ -208,6 +282,10 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
       <dl>
         <dt>{t.source}</dt><dd>{(name==='breadth' && snapshot.pool.breadthSource) || m.source || '—'}</dd>
         <dt>{t.observed}</dt><dd>{m.quality==='estimated' && !m.observed_at ? t.unknown : dateLabel(m.observed_at,lang)}</dd>
+        {m.referencePeriod && <><dt>{t.referencePeriod}</dt><dd>{dateLabel(m.referencePeriod,lang)}</dd></>}
+        {m.nextReleaseAt && <><dt>{t.nextRelease}</dt>
+          <dd>{dateLabel(m.nextReleaseAt,lang)}{releaseRelative?' · '+releaseRelative:''}</dd></>}
+        {m.calendarVersion && <><dt>{t.releaseCalendarVersion}</dt><dd>{m.calendarVersion}</dd></>}
         {m.quality==='estimated' && <>
           <dt>{t.retrieved}</dt><dd>{dateLabel(m.fetchedAt??null,lang)}</dd>
           <dt>{t.oiCoverage}</dt><dd>{(m.oiKnown??0).toLocaleString(lang)} / {(m.oiTotal??0).toLocaleString(lang)}</dd>
@@ -298,6 +376,7 @@ export function Dashboard({snapshot,lang}:Props){
         {title==='equities' && <p className="note">{t.ivrHelp}</p>}
       </section>)}
     </div>
+    <EconomicCalendar snapshot={snapshot} lang={lang}/>
     <footer><Clock3 size={14}/>{t.legend}
       <span className="healthLegend">
         <b>{t.healthTitle}</b>

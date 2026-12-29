@@ -6,7 +6,7 @@ from radar.core.market_sessions import (
     is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
 )
 from radar.core.rates import RateCurve
-from . import cboe, markets
+from . import catalog, cboe, markets, release_calendar
 from .observations import FEED_ERRORS, missing, read_state, write_state
 
 
@@ -44,6 +44,7 @@ class FeedSchedule:
         self.snapshot_signature = None
         self.cboe_closes = None
         self.research_attempt = None
+        self.release_attempts = {}
 
     def daily_due(self, key, now, current):
         if current or not daily_window(key, now):
@@ -58,9 +59,24 @@ class FeedSchedule:
         self.attempts[key] = day, now
         return True
 
+    def release_due(self, key, now, current, release_at):
+        """Try a release feed after its clock time, retrying at most hourly."""
+        if current or release_at is None or now < release_at:
+            return False
+        local = to_ny_time(now)
+        if not time(8) <= local.time() < time(20):
+            return False
+        tag = release_at.isoformat() if hasattr(release_at, "isoformat") else str(release_at)
+        previous_tag, previous_time = self.release_attempts.get(key, (None, None))
+        if previous_tag == tag and previous_time is not None and now - previous_time < timedelta(hours=1):
+            return False
+        self.release_attempts[key] = tag, now
+        return True
+
 
 # First-check buffers for public endpoints without a guaranteed release clock.
-CLOSE_DELAYS = {"cboe": 45, "pc": 90, "hv20": 20, "move": 45, "spy": 30, "pool": 15}
+CLOSE_DELAYS = {"cboe": 45, "pc": 90, "hv20": 20, "move": 45, "spy": 30, "pool": 15,
+                "dxy": 30, "wti": 30, "gold": 30, "copper": 30}
 
 
 def daily_window(key, now):
@@ -69,11 +85,15 @@ def daily_window(key, now):
     if not is_nyse_trading_day(today):
         return False
     day = date.fromisoformat(latest_completed_session_date(now))
+    if key == "igoas":
+        if day < today:
+            return time(10, 45) <= local.time() < time(15, 30)
+        return time(18) <= local.time() < time(21)
     if key == "hy":
         return day < today and time(10, 45) <= local.time() < time(15, 30)
     if day < today:
         return time(8) <= local.time() < time(12)
-    if key in ("rate10", "tips"):
+    if key in ("rate10", "tips", "be10", "be5y5y", "ffr", "rrp"):
         return time(18) <= local.time() < time(21)
     close = datetime.combine(day, session_close(day, "cash_regular"), local.tzinfo)
     return close + timedelta(minutes=CLOSE_DELAYS[key]) <= local < local.replace(hour=21, minute=0, second=0, microsecond=0)
@@ -114,6 +134,10 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
     previous = previous or {}
     session = latest_completed_session_date(now)
     intraday, close_ready = market_window(now)
+    try:
+        calendar = release_calendar.load()
+    except (OSError, ValueError):
+        calendar = None
 
     def current(key):
         item = previous.get(key, {})
@@ -170,6 +194,15 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
         "hy": ("FRED BAMLH0A0HYM2", markets.credit, ()),
         "move": ("Yahoo Finance MOVE", markets.move, ()),
         "hv20": ("Yahoo Finance SPY", markets.volatility, ()),
+        "be10": ("FRED T10YIE", markets.breakeven, ("T10YIE",)),
+        "be5y5y": ("FRED T5YIFR", markets.breakeven, ("T5YIFR",)),
+        "igoas": ("FRED BAMLC0A0CM", markets.ig_oas, ()),
+        "dxy": ("Yahoo Finance DX-Y.NYB", markets.fx, ()),
+        "wti": ("Yahoo Finance CL=F", markets.commodity, ("wti",)),
+        "gold": ("Yahoo Finance GC=F", markets.commodity, ("gold",)),
+        "copper": ("Yahoo Finance HG=F", markets.commodity, ("copper",)),
+        "ffr": ("FRED DFF", markets.fed_funds, ()),
+        "rrp": ("FRED RRPONTSYD", markets.reverse_repo, ()),
     }
     for key, (source, fetch, args) in feeds.items():
         if not (key == "move" and intraday) and not daily(key):
@@ -178,6 +211,69 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
             metrics[key] = fetch(now, *args)
         except FEED_ERRORS:
             metrics[key] = missing(source)
+
+    release_feeds = {
+        "nfci": ("FRED NFCI", markets.nfci),
+        "claims": ("FRED ICSA", markets.initial_claims),
+        "fedbal": ("FRED WALCL", markets.fed_balance),
+        "sahm": ("FRED SAHMREALTIME", markets.sahm),
+        "unrate": ("FRED UNRATE", markets.unemployment),
+        "nfp": ("FRED PAYEMS", markets.payrolls),
+        "cpi": ("FRED CPIAUCSL", markets.cpi_yoy),
+        "corecpi": ("FRED CPILFESL", markets.core_cpi_yoy),
+        "pce": ("FRED PCEPI", markets.pce_yoy),
+        "corepce": ("FRED PCEPILFE", markets.core_pce_yoy),
+        "ip": ("FRED INDPRO", markets.industrial_production),
+        "sent": ("FRED UMCSENT", markets.sentiment),
+        "cape": ("Shiller PE10 (datasets/s-and-p-500)", markets.shiller_cape),
+        "erp": ("Shiller PE10 / FRED DGS10", markets.equity_risk_premium),
+    }
+
+    def release_current(key, item):
+        if item.get("status") != "fresh":
+            return False
+        following = item.get("next_release_at")
+        try:
+            boundary = datetime.fromisoformat(following)
+        except (TypeError, ValueError):
+            return False
+        if boundary.tzinfo is None or boundary <= now:
+            return False
+        if calendar is None or item.get("calendar_version") != calendar.version:
+            return False
+        if key in catalog.MONTHLY_KEYS:
+            try:
+                expected, _ = calendar.release_for(key, now)
+            except ValueError:
+                return False
+            return (item.get("reference_period") == expected.period.isoformat()
+                    and item.get("observed_at") == expected.release_date)
+        return True
+
+    for key, (source, fetch) in release_feeds.items():
+        if calendar is None:
+            metrics[key] = missing(source, "release_calendar_invalid")
+            continue
+        item = previous.get(key, {})
+        if key in catalog.MONTHLY_KEYS:
+            try:
+                expected, _ = calendar.release_for(key, now)
+                release_at = expected.release_at
+            except ValueError:
+                release_at = None
+        else:
+            boundary = item.get("next_release_at")
+            try:
+                release_at = datetime.fromisoformat(boundary) if boundary else now
+            except (TypeError, ValueError):
+                release_at = now
+        if schedule is not None and not schedule.release_due(key, now, release_current(key, item), release_at):
+            continue
+        try:
+            metrics[key] = fetch(now, calendar)
+        except FEED_ERRORS as exc:
+            reason = str(exc) if isinstance(exc, ValueError) and str(exc) else "missing_verified_observation"
+            metrics[key] = missing(source, reason)
     readings = previous | metrics
     vix = closes.get("VIX", readings.get("vix", {}))
     hv = readings.get("hv20", {})
@@ -190,4 +286,3 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
     elif schedule is None and "vrp" not in previous:
         metrics["vrp"] = missing("Cboe VIX / SPY HV20", "missing_same_session_close")
     return curve, metrics
-

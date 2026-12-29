@@ -29,7 +29,7 @@ test('every locale has all descriptions, statuses, and dashboard labels',()=>{
 test('health ranges apply metric-specific boundaries and respect data quality',()=>{
   const health=(name:Parameters<typeof bandHealth>[0],value:number,regime?:string)=>
     bandHealth(name,parseSnapshot({...sample,metrics:{...sample.metrics,[name]:{...metric,value,regime}}}).metrics[name]);
-  expect(Object.keys(bands)).toHaveLength(15);
+  expect(Object.keys(bands)).toHaveLength(30);
   expect(health('spread',-0.01)).toBe('risk');
   expect(health('spread',0)).toBe('caution');
   expect(health('spread',25)).toBe('good');
@@ -81,7 +81,7 @@ test('a valid zero is distinct from absent, undated, stale, and fallback data',(
   expect(node.textContent).toContain('89 / 90');
   expect(node.textContent).toContain('307 / 500');
   expect(node.textContent).toContain('480 / 500');
-  expect(node.querySelectorAll('[data-metric]')).toHaveLength(17);
+  expect(node.querySelectorAll('[data-metric]')).toHaveLength(40);
 });
 
 test('surface evidence for SPY and the index without hiding small nonzero estimates',()=>{
@@ -325,7 +325,7 @@ test('GEX detail alone displays localized hypothetical diagnostics before ATM ev
   }finally{await act(async()=>root.unmount());}
 });
 
-test('collector health separates estimates, stale and missing values across all 17 cards',()=>{
+test('collector health separates estimates, stale and missing values across all 40 cards',()=>{
   const collector={status:'waiting',last_completed_at:today,overdue:true};
   const summary=(mode:string,state?:unknown)=>{
     const el=document.createElement('div');
@@ -335,7 +335,7 @@ test('collector health separates estimates, stale and missing values across all 
     return el.querySelector('.collection')?.textContent;
   };
   const live=summary('live',collector);
-  for(const label of ['Collector waiting',today,'Overdue','Current 2','Estimate 1','Stale 1','Unavailable 14','Check observation times']){
+  for(const label of ['Collector waiting',today,'Overdue','Current 2','Estimate 1','Stale 1','Unavailable 37','Check observation times']){
     expect(live).toContain(label);
   }
   expect(summary('live')).toContain('Collector status unknown');
@@ -391,4 +391,171 @@ test('P2 detail labels matched samples and prospective study without current GEX
     expect(el2.querySelector('dialog')!.textContent).toContain('Prospective study');
     expect(el2.querySelector('dialog')!.textContent).not.toContain('Matched sample');
   }finally{await act(async()=>root2.unmount());}
+});
+
+const v2 = (value:number, extra:Record<string,unknown> = {}) => ({...metric, value, ...extra});
+
+test('V2 metrics and release metadata are parsed, including optional fields',()=>{
+  const parsed=parseSnapshot({...sample,metrics:{...sample.metrics,
+    unrate:v2(4.2,{observed_at:'2026-10-02',reference_period:'2026-09-01',
+      next_release_at:'2026-11-06T08:30:00-05:00',calendar_version:'2027.1'}),
+    cpi:v2(3.25),
+    dxy:v2(98.4,{regime:'DOLLAR_STRENGTHENING'}),
+  }});
+  expect(Object.keys(parsed.metrics)).toHaveLength(40);
+  expect(parsed.metrics.unrate.value).toBe(4.2);
+  expect(parsed.metrics.unrate.nextReleaseAt).toBe('2026-11-06T08:30:00-05:00');
+  expect(parsed.metrics.unrate.referencePeriod).toBe('2026-09-01');
+  expect(parsed.metrics.unrate.calendarVersion).toBe('2027.1');
+  expect(parsed.metrics.cpi.value).toBe(3.25);
+  expect(parsed.metrics.dxy.regime).toBe('DOLLAR_STRENGTHENING');
+  expect(parsed.metrics.be10.nextReleaseAt).toBeNull();
+  const bad=parseSnapshot({...sample,metrics:{...sample.metrics,
+    be10:v2(2.3,{next_release_at:'not-a-date',reference_period:'nope'})}});
+  expect(bad.metrics.be10.nextReleaseAt).toBeNull();
+  expect(bad.metrics.be10.referencePeriod).toBeNull();
+});
+
+test('V2 macro bands use the documented boundaries for health badges',()=>{
+  const health=(name:Parameters<typeof bandHealth>[0],value:number)=>
+    bandHealth(name,parseSnapshot({...sample,metrics:{...sample.metrics,[name]:v2(value)}}).metrics[name]);
+  const cases:[Parameters<typeof bandHealth>[0],number,string|null][]=[
+    ['be10',1.49,'risk'],['be10',1.5,'good'],['be10',2.5,'good'],['be10',2.51,'risk'],
+    ['be5y5y',1.79,'risk'],['be5y5y',2.3,'good'],['be5y5y',2.31,'risk'],
+    ['igoas',119.9,'good'],['igoas',120,'caution'],['igoas',200,'caution'],['igoas',200.1,'risk'],
+    ['nfci',-0.01,'good'],['nfci',0,'caution'],['nfci',0.6,'caution'],['nfci',0.61,'risk'],
+    ['sahm',0.49,'good'],['sahm',0.5,'risk'],
+    ['unrate',3.99,'good'],['unrate',4,'caution'],['unrate',5,'caution'],['unrate',5.01,'risk'],
+    ['claims',229,'good'],['claims',230,'caution'],['claims',300,'caution'],['claims',300.1,'risk'],
+    ['cpi',0.9,'risk'],['cpi',1,'caution'],['cpi',3,'caution'],['cpi',3.1,'risk'],
+    ['corecpi',3.1,'risk'],['pce',1,'caution'],['corepce',0.9,'risk'],
+    ['ip',-0.1,'risk'],['ip',0,'good'],['ip',3,'good'],['ip',3.1,'caution'],
+    ['sent',69.9,'risk'],['sent',70,'good'],['sent',85,'good'],['sent',85.1,'caution'],
+    ['cape',19.9,'good'],['cape',20,'caution'],['cape',30,'caution'],['cape',30.1,'risk'],
+    ['erp',-0.1,'risk'],['erp',0,'caution'],['erp',3,'caution'],['erp',3.1,'good'],
+  ];
+  for(const [name,value,expected] of cases){
+    expect(health(name,value),name+' '+value).toBe(expected);
+  }
+  for(const name of ['dxy','wti','gold','copper','ffr','fedbal','rrp','nfp'] as const){
+    expect(bands[name],name).toBeUndefined();
+  }
+});
+
+test('V2 dashboard formats units, directional regimes and the economic calendar',()=>{
+  const snapshot=parseSnapshot({...sample,timestamp:'2026-10-09T20:00:00Z',metrics:{...sample.metrics,
+    be10:v2(2.3),igoas:v2(96),dxy:v2(98.4,{regime:'DOLLAR_STRENGTHENING'}),
+    wti:v2(79.89,{regime:'OIL_NORMAL'}),gold:v2(3603.1,{regime:'RISING'}),copper:v2(5.4,{regime:'FALLING'}),
+    claims:v2(221,{next_release_at:'2026-10-15T08:30:00-04:00',reference_period:'2026-10-03'}),
+    fedbal:v2(6.709,{regime:'BALANCE_SHEET_CONTRACTING',next_release_at:'2026-10-15T16:30:00-04:00'}),
+    rrp:v2(320.5),nfp:v2(159100,{change:50}),ffr:v2(4.14,{regime:'RESTRICTIVE'}),
+    cape:v2(38.3,{next_release_at:'2026-11-01T12:00:00-05:00',reference_period:'2026-10-01'}),
+    erp:v2(-1.42,{next_release_at:'2026-11-01T12:00:00-05:00',reference_period:'2026-10-01'}),
+    sahm:v2(0.10,{next_release_at:'2026-11-06T08:30:00-05:00',reference_period:'2026-09-01'}),
+    unrate:v2(4.2,{next_release_at:'2026-11-06T08:30:00-05:00',reference_period:'2026-09-01',
+      observed_at:'2026-10-02',calendar_version:'2027.1'}),
+  }});
+  const el=document.createElement('div');
+  el.innerHTML=renderToStaticMarkup(<Dashboard snapshot={snapshot} lang="en-US"/>);
+  const text=(key:string)=>el.querySelector('[data-metric="'+key+'"]')!.textContent!;
+  expect(text('be10')).toContain('2.30%');
+  expect(text('igoas')).toContain('96.0 bp');
+  expect(text('dxy')).toContain('98.40');
+  expect(text('wti')).toContain('$79.89');
+  expect(text('gold')).toContain('$3,603.10');
+  expect(text('copper')).toContain('$5.40');
+  expect(text('claims')).toContain('221.0K');
+  expect(text('fedbal')).toContain('$6.709T');
+  expect(text('rrp')).toContain('$320.50B');
+  expect(text('nfp')).toContain('159,100K');
+  expect(text('ffr')).toContain('4.14%');
+  expect(text('cape')).toContain('38.3×');
+  expect(text('erp')).toContain('−1.42%');
+  expect(text('sahm')).toContain('0.10 pp');
+  const dxyTag=el.querySelector('[data-metric="dxy"] .tag')!;
+  expect(dxyTag.textContent).toContain('Dollar strengthening');
+  expect(dxyTag.getAttribute('data-health')).toBeNull();
+  expect(el.querySelector('[data-metric="ffr"] .tag')!.textContent).toContain('Restrictive');
+  expect(el.querySelector('[data-metric="nfp"] .tag')!.textContent).toContain('Current');
+  const calendar=el.querySelector('.calendar')!;
+  expect(calendar).toBeTruthy();
+  expect(calendar.textContent).toContain('Economic calendar');
+  expect(calendar.textContent).toContain('No consensus');
+  expect(calendar.textContent).toContain('Next release');
+  expect(calendar.querySelectorAll('tbody tr')).toHaveLength(6);
+  expect(calendar.querySelector('tbody tr')!.textContent).toContain('Initial jobless claims');
+  expect(calendar.textContent).toContain('4.2%');
+});
+
+test('V2 calendar marks stale or unavailable actuals and a missed release as overdue',()=>{
+  const snapshot=parseSnapshot({...sample,timestamp:'2026-10-16T20:00:00Z',metrics:{...sample.metrics,
+    cpi:v2(2.9,{status:'stale',reason:'release_overdue',observed_at:'2026-09-11',
+      reference_period:'2026-08-01',next_release_at:'2026-10-14T08:30:00-04:00'}),
+    unrate:v2(4.2,{next_release_at:'2026-11-06T08:30:00-05:00',reference_period:'2026-09-01'})}});
+  const el=document.createElement('div');
+  el.innerHTML=renderToStaticMarkup(<Dashboard snapshot={snapshot} lang="en-US"/>);
+  const rows=[...el.querySelectorAll('.calendar tbody tr')];
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain('CPI inflation');
+  expect(rows[0].textContent).toContain('Stale');
+  expect(rows[0].textContent).toContain('release date reached');
+  expect(rows[0].textContent).not.toContain('Nov 10');
+  expect(rows[1].textContent).toContain('Unemployment rate');
+});
+
+test('V2 release countdown uses calendar dates so a later-today release reads today',async()=>{
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.setAttribute('open','');}});
+  const el=document.createElement('div'), root=createRoot(el);
+  const before=new Date(2026,9,14,9,0,0), later=new Date(2026,9,14,23,0,0);
+  const parsed=parseSnapshot({...sample,timestamp:before.toISOString(),metrics:{...sample.metrics,
+    unrate:v2(4.2,{observed_at:'2026-09-11',reference_period:'2026-08-01',
+      next_release_at:later.toISOString(),calendar_version:'2027.1'})}});
+  try{
+    await act(async()=>root.render(<Dashboard snapshot={parsed} lang="en-US"/>));
+    await act(async()=>el.querySelector<HTMLButtonElement>('[data-metric=unrate]')!.click());
+    const detail=el.querySelector('dialog')!.textContent!;
+    expect(detail).toContain('today');
+    expect(detail).not.toContain('in 1 days');
+  }finally{await act(async()=>root.unmount());}
+});
+
+test('V2 detail shows reference period, next release countdown, calendar version and help',async()=>{
+  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.setAttribute('open','');}});
+  const el=document.createElement('div'), root=createRoot(el);
+  const parsed=parseSnapshot({...sample,timestamp:'2026-10-09T20:00:00Z',metrics:{...sample.metrics,
+    unrate:v2(4.2,{observed_at:'2026-10-02',reference_period:'2026-09-01',
+      next_release_at:'2026-11-06T08:30:00-05:00',calendar_version:'2027.1'})}});
+  try{
+    await act(async()=>root.render(<Dashboard snapshot={parsed} lang="en-US"/>));
+    await act(async()=>el.querySelector<HTMLButtonElement>('[data-metric=unrate]')!.click());
+    const detail=el.querySelector('dialog')!.textContent!;
+    expect(detail).toContain('Reference period');
+    expect(detail).toContain('2026-09-01');
+    expect(detail).toContain('Next release');
+    expect(detail).toContain('in 28 days');
+    expect(detail).toContain('Release calendar version');
+    expect(detail).toContain('2027.1');
+    expect(detail).toContain('US civilian unemployment rate');
+  }finally{await act(async()=>root.unmount());}
+});
+
+test('every locale carries V2 titles, help, regimes, reasons and calendar labels',()=>{
+  const needed=['be10','be10Help','igoas','igoasHelp','dxy','dxyHelp','sahm','sahmHelp',
+    'claims','claimsHelp','ffr','ffrHelp','fedbal','fedbalHelp','nfp','nfpHelp',
+    'cpi','cpiHelp','cape','capeHelp','erp','erpHelp',
+    'DOLLAR_STRENGTHENING','OIL_INFLATION_PRESSURE','BALANCE_SHEET_CONTRACTING',
+    'ACCOMMODATIVE','RESTRICTIVE','RISING','FALLING','FLAT',
+    'release_overdue','release_not_published','release_calendar_expired',
+    'macroInflation','crossAsset','macroValuation',
+    'economicCalendar','calendarHint','calendarLastRelease','calendarNextRelease',
+    'nextRelease','referencePeriod','nextReleaseIn','releaseCalendarVersion',
+    'healthErpContext','healthNfciContext','healthFfrContext','healthFedbalContext'];
+  for(const pack of Object.values(packs)){
+    for(const key of needed){
+      expect(pack[key as keyof typeof pack],key).toBeTruthy();
+      expect(String(pack[key as keyof typeof pack]).trim()).not.toBe('');
+    }
+  }
 });

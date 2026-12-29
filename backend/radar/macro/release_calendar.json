@@ -1,0 +1,698 @@
+{
+ "version": "2027.1",
+ "published_at": "2026-12-28",
+ "timezone": "America/New_York",
+ "valid_through": "2027-12-31",
+ "sources": [
+  {
+   "event": "employment",
+   "name": "BLS Employment Situation schedule",
+   "url": "https://www.bls.gov/schedule/news_release/empsit.htm",
+   "retrieved_at": "2026-12-28"
+  },
+  {
+   "event": "cpi",
+   "name": "BLS Consumer Price Index schedule",
+   "url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+   "retrieved_at": "2026-12-28"
+  },
+  {
+   "event": "pce",
+   "name": "BEA Personal Income and Outlays release schedule (machine-readable)",
+   "url": "https://apps.bea.gov/API/signup/release_dates.json",
+   "retrieved_at": "2026-12-28"
+  },
+  {
+   "event": "industrial",
+   "name": "Federal Reserve G.17 release dates",
+   "url": "https://www.federalreserve.gov/releases/g17/release_dates.htm",
+   "retrieved_at": "2026-12-28"
+  },
+  {
+   "event": "sentiment",
+   "name": "University of Michigan Surveys of Consumers release and interview dates",
+   "url": "https://data.sca.isr.umich.edu/fetchdoc.php?docid=75442",
+   "retrieved_at": "2026-12-28"
+  },
+  {
+   "event": "cape",
+   "name": "Shiller PE10 monthly mirror (datasets/s-and-p-500); calendar assumes release on the 1st of the following month",
+   "url": "https://raw.githubusercontent.com/datasets/s-and-p-500/main/data/data.csv",
+   "retrieved_at": "2026-12-28"
+  }
+ ],
+ "events": [
+  {
+   "id": "employment",
+   "name": "Employment Situation",
+   "series": [
+    "sahm",
+    "unrate",
+    "nfp"
+   ],
+   "releases": [
+    {
+     "period": "2025-12-01",
+     "release_at": "2026-01-09T08:30:00-05:00"
+    },
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-02-11T08:30:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-03-06T08:30:00-05:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-04-03T08:30:00-04:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-05-08T08:30:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-06-05T08:30:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-07-02T08:30:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-08-07T08:30:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-09-04T08:30:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-10-02T08:30:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-11-06T08:30:00-05:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-12-04T08:30:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2027-01-08T08:30:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-02-05T08:30:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-03-05T08:30:00-05:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-04-02T08:30:00-04:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-05-07T08:30:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-06-04T08:30:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-07-02T08:30:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-08-06T08:30:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-09-03T08:30:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-10-08T08:30:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-11-05T08:30:00-04:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-12-03T08:30:00-05:00"
+    }
+   ]
+  },
+  {
+   "id": "cpi",
+   "name": "Consumer Price Index",
+   "series": [
+    "cpi",
+    "corecpi"
+   ],
+   "releases": [
+    {
+     "period": "2025-12-01",
+     "release_at": "2026-01-13T08:30:00-05:00"
+    },
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-02-13T08:30:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-03-11T08:30:00-04:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-04-10T08:30:00-04:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-05-12T08:30:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-06-10T08:30:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-07-14T08:30:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-08-12T08:30:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-09-11T08:30:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-10-14T08:30:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-11-10T08:30:00-05:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-12-10T08:30:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2027-01-13T08:30:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-02-11T08:30:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-03-10T08:30:00-05:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-04-13T08:30:00-04:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-05-12T08:30:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-06-10T08:30:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-07-14T08:30:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-08-11T08:30:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-09-14T08:30:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-10-14T08:30:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-11-10T08:30:00-05:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-12-10T08:30:00-05:00"
+    }
+   ]
+  },
+  {
+   "id": "pce",
+   "name": "Personal Income and Outlays",
+   "series": [
+    "pce",
+    "corepce"
+   ],
+   "releases": [
+    {
+     "period": "2025-12-01",
+     "release_at": "2026-01-22T10:00:00-05:00"
+    },
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-02-20T08:30:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-03-13T08:30:00-04:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-04-30T08:30:00-04:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-05-28T08:30:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-06-25T08:30:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-07-30T08:30:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-08-26T08:30:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-09-30T08:30:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-10-29T08:30:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-11-25T08:30:00-05:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-12-23T08:30:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2027-01-28T08:30:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-02-25T08:30:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-03-31T08:30:00-04:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-04-29T08:30:00-04:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-05-27T08:30:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-06-25T08:30:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-07-29T08:30:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-08-25T08:30:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-09-30T08:30:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-10-28T08:30:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-11-24T08:30:00-05:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-12-22T08:30:00-05:00"
+    }
+   ]
+  },
+  {
+   "id": "industrial",
+   "name": "G.17 Industrial Production",
+   "series": [
+    "ip"
+   ],
+   "releases": [
+    {
+     "period": "2025-12-01",
+     "release_at": "2026-01-16T09:15:00-05:00"
+    },
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-02-18T09:15:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-03-16T09:15:00-04:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-04-16T09:15:00-04:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-05-15T09:15:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-06-15T09:15:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-07-17T09:15:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-08-18T09:15:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-09-18T09:15:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-10-16T09:15:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-11-17T09:15:00-05:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-12-16T09:15:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2027-01-15T09:15:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-02-17T09:15:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-03-15T09:15:00-04:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-04-15T09:15:00-04:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-05-17T09:15:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-06-16T09:15:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-07-16T09:15:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-08-17T09:15:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-09-16T09:15:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-10-18T09:15:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-11-17T09:15:00-05:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-12-16T09:15:00-05:00"
+    }
+   ]
+  },
+  {
+   "id": "sentiment",
+   "name": "Surveys of Consumers",
+   "series": [
+    "sent"
+   ],
+   "releases": [
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-01-23T10:00:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-02-20T10:00:00-05:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-03-27T10:00:00-04:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-04-24T10:00:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-05-22T10:00:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-06-26T10:00:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-07-31T10:00:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-08-28T10:00:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-09-25T10:00:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-10-23T10:00:00-04:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-11-20T10:00:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2026-12-18T10:00:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-01-22T10:00:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-02-26T10:00:00-05:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-03-25T10:00:00-04:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-04-23T10:00:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-05-21T10:00:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-06-25T10:00:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-07-30T10:00:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-08-27T10:00:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-09-24T10:00:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-10-22T10:00:00-04:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-11-19T10:00:00-05:00"
+    },
+    {
+     "period": "2027-12-01",
+     "release_at": "2027-12-17T10:00:00-05:00"
+    }
+   ]
+  },
+  {
+   "id": "cape",
+   "name": "Shiller CAPE monthly update",
+   "series": [
+    "cape",
+    "erp"
+   ],
+   "releases": [
+    {
+     "period": "2026-01-01",
+     "release_at": "2026-01-01T12:00:00-05:00"
+    },
+    {
+     "period": "2026-02-01",
+     "release_at": "2026-02-01T12:00:00-05:00"
+    },
+    {
+     "period": "2026-03-01",
+     "release_at": "2026-03-01T12:00:00-05:00"
+    },
+    {
+     "period": "2026-04-01",
+     "release_at": "2026-04-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-05-01",
+     "release_at": "2026-05-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-06-01",
+     "release_at": "2026-06-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-07-01",
+     "release_at": "2026-07-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-08-01",
+     "release_at": "2026-08-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-09-01",
+     "release_at": "2026-09-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-10-01",
+     "release_at": "2026-10-01T12:00:00-04:00"
+    },
+    {
+     "period": "2026-11-01",
+     "release_at": "2026-11-01T12:00:00-05:00"
+    },
+    {
+     "period": "2026-12-01",
+     "release_at": "2026-12-01T12:00:00-05:00"
+    },
+    {
+     "period": "2027-01-01",
+     "release_at": "2027-01-01T12:00:00-05:00"
+    },
+    {
+     "period": "2027-02-01",
+     "release_at": "2027-02-01T12:00:00-05:00"
+    },
+    {
+     "period": "2027-03-01",
+     "release_at": "2027-03-01T12:00:00-05:00"
+    },
+    {
+     "period": "2027-04-01",
+     "release_at": "2027-04-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-05-01",
+     "release_at": "2027-05-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-06-01",
+     "release_at": "2027-06-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-07-01",
+     "release_at": "2027-07-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-08-01",
+     "release_at": "2027-08-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-09-01",
+     "release_at": "2027-09-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-10-01",
+     "release_at": "2027-10-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-11-01",
+     "release_at": "2027-11-01T12:00:00-04:00"
+    },
+    {
+     "period": "2027-12-01",
+     "release_at": "2027-12-01T12:00:00-05:00"
+    }
+   ]
+  }
+ ],
+ "weekly": {
+  "nfci": {
+   "offset_days": 12,
+   "time": "08:30",
+   "note": "Chicago Fed NFCI for the prior Friday; freshness ends at the next release (12 days after the reference Friday). Holiday weeks may shift."
+  },
+  "claims": {
+   "offset_days": 12,
+   "time": "08:30",
+   "note": "DOL weekly claims for the week ending Saturday; freshness ends at the next release (12 days after the reference Saturday). Holiday weeks may shift."
+  },
+  "fedbal": {
+   "offset_days": 8,
+   "time": "16:30",
+   "note": "Fed H.4.1 balance sheet as of Wednesday; freshness ends at the next release (8 days after the reference Wednesday, 16:30 ET)."
+  }
+ }
+}

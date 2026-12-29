@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from radar.api import response
 from radar.collector import refresh, pool_due, research_timing, run, spy_due
@@ -118,10 +118,17 @@ class ServiceTests(unittest.TestCase):
         cached = {key: close for key in ("vix", "vix3m", "skew", "vvix", "pc", "tips", "hv20")}
         cached["move"] = dict(close, eod=True)
         monday = datetime.fromisoformat("2026-10-12T10:45:00-04:00")
+        stub = MagicMock(return_value={})
+        v2 = {name: stub for name in (
+            "breakeven", "ig_oas", "fx", "commodity", "fed_funds", "reverse_repo",
+            "nfci", "initial_claims", "fed_balance", "sahm", "unemployment", "payrolls",
+            "cpi_yoy", "core_cpi_yoy", "pce_yoy", "core_pce_yoy", "industrial_production",
+            "sentiment", "shiller_cape", "equity_risk_premium")}
         with patch("radar.data.http.get", side_effect=AssertionError("unexpected request")), \
              patch("radar.macro.markets.move", return_value=cached["move"]), \
              patch("radar.macro.cboe._delayed", side_effect=TimeoutError), \
-             patch("radar.macro.markets.credit", side_effect=TimeoutError) as credit:
+             patch("radar.macro.markets.credit", side_effect=TimeoutError) as credit, \
+             patch.multiple("radar.macro.markets", **v2):
             _, first = collect(monday, self.root, schedule=schedule, previous=cached)
             self.assertIn("hy", first)
             _, skipped = collect(monday + timedelta(minutes=15), self.root, schedule=schedule, previous=cached)
