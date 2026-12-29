@@ -90,6 +90,17 @@ def publication_window(stamp):
     return is_nyse_trading_day(day) and not is_nyse_early_close(day) and _in_window(local, day)
 
 
+def collection_window(day):
+    if not is_nyse_trading_day(day) or is_nyse_early_close(day):
+        return None
+    return (datetime.combine(day, _WINDOW_START, NY_TZ), datetime.combine(day, _WINDOW_END, NY_TZ))
+
+
+def eligible_sample(record, published):
+    local = published.astimezone(NY_TZ)
+    return publication_window(local) and _baseline_exclusion(record, local, local.date()) is None
+
+
 def summarize(records, now, *, outside=0):
     """Summarize chronologically published records using only data available as of now."""
     now = now.astimezone(NY_TZ) if now.utcoffset() is not None else now.replace(

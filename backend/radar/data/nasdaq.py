@@ -1,13 +1,13 @@
 """Read public SPY option quotes without inventing quote or OI timestamps."""
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
 import re
 from time import monotonic
 from urllib.parse import urlencode
 
-from radar.core.market_sessions import NY_TZ, is_nyse_trading_day, session_close
+from radar.core.market_sessions import NY_TZ, is_nyse_trading_day, latest_completed_session_date, session_close
 from . import http
 
 
@@ -19,6 +19,7 @@ class Snapshot:
     source_asof: str | None
     oi_known: int
     oi_total: int
+    valuation: datetime
     table_asof: str | None = None
     source_date_conflict: bool = False
     table_timestamp: datetime | None = None
@@ -86,6 +87,11 @@ def _optional(value):
     return None if value is None or value in ("", "--", "N/A") else _number(value)
 
 
+def _regular_session(stamp):
+    day = stamp.date()
+    return is_nyse_trading_day(day) and time(9, 30) <= stamp.time() < session_close(day, "cash_regular")
+
+
 def parse(payload, fetched):
     if fetched.tzinfo is None:
         raise ValueError("Aware fetch time required")
@@ -106,14 +112,25 @@ def parse(payload, fetched):
     fetch_day = fetched.astimezone(NY_TZ).date()
     if source_day and (source_day > fetch_day or not is_nyse_trading_day(source_day)):
         source_day = None
-    if source_day is None or (underlying_timestamp is not None and underlying_timestamp > fetched):
+    future_trade = underlying_timestamp is not None and underlying_timestamp > fetched
+    if source_day is None or future_trade:
         underlying_timestamp = None
     table_asof = str(table["asOf"]) if table.get("asOf") else None
     table_day, table_timestamp = _table_evidence(table_asof) if table_asof else (None, None)
-    source_date_conflict = table_asof is not None and (
+    source_date_conflict = future_trade or (table_asof is not None and (
         source_day is None or table_day != source_day
         or (table_timestamp is not None and table_timestamp > fetched)
-    )
+    ))
+    valuation = fetched
+    if source_day and not source_date_conflict:
+        local = fetched.astimezone(NY_TZ)
+        close = datetime.combine(source_day, session_close(source_day, "cash_regular"), NY_TZ)
+        if close <= fetched:
+            valuation = close
+        elif underlying_timestamp is None and _regular_session(local):
+            # The open is a model convention for date-only estimates, not a quote time.
+            valuation = datetime.combine(source_day, time(9, 30), NY_TZ)
+    valuation_utc = valuation.astimezone(timezone.utc)
     rows, seen = [], set()
     for item in raw:
         if item.get("strike") is None and item.get("expirygroup"):
@@ -130,7 +147,7 @@ def parse(payload, fetched):
             raise ValueError("Duplicate Nasdaq contract")
         seen.add(key)
         close = datetime.combine(expiry, session_close(expiry,"options_regular"), NY_TZ)
-        if not timedelta(0) < close-fetched <= timedelta(days=45.05):
+        if not timedelta(0) < close.astimezone(timezone.utc)-valuation_utc <= timedelta(days=45.05):
             continue
         for side in "CP":
             prefix = side.lower()+"_"
@@ -143,15 +160,18 @@ def parse(payload, fetched):
             rows.append(dict(expiry=expiry.isoformat(),cp=side,strike=strike,bid=bid,ask=ask,
                              open_interest=int(oi) if oi is not None else None))
     dates = sorted({r["expiry"] for r in rows})
-    if len(dates)<2 or (date.fromisoformat(dates[0])-fetch_day).days>7:
+    if len(dates)<2 or (date.fromisoformat(dates[0])-valuation.astimezone(NY_TZ).date()).days>7:
         raise ValueError("Insufficient Nasdaq expirations")
     return Snapshot(rows, spot, fetched, source_day.isoformat() if source_day else None,
                     sum(r["open_interest"] is not None for r in rows), len(rows),
-                    table_asof, source_date_conflict, table_timestamp, underlying_timestamp)
+                    valuation, table_asof, source_date_conflict, table_timestamp, underlying_timestamp)
 
 
 def fetch(now):
-    day = now.astimezone(NY_TZ).date()
+    local = now.astimezone(NY_TZ)
+    day = local.date() if _regular_session(local) else date.fromisoformat(
+        latest_completed_session_date(now, publication_buffer_minutes=0)
+    )
     params = dict(assetclass="etf",limit=0,fromdate=str(day),todate=str(day+timedelta(days=46)),
                   money="all",type="all",callput="callput",excode="oprac")
     start = monotonic()

@@ -7,6 +7,8 @@ import sqlite3
 
 from radar.core.study import publication_window
 
+from . import history
+
 
 @contextmanager
 def writer(root):
@@ -49,6 +51,12 @@ def _capture(db, now, item):
 
 def capture_spot(db, now, item):
     """A validated SIP outcome remains observable even if the option request fails."""
+    with db:
+        _capture(db, now, item)
+
+
+def capture_study(db, now, item):
+    """Record a dedicated research sample without changing the dashboard snapshot."""
     with db:
         _capture(db, now, item)
 
@@ -97,6 +105,7 @@ def publish(db, now, metrics, *, pool=None, curve=None):
             db.execute("BEGIN IMMEDIATE")
         state = _read(db)
         _capture(db, now, metrics.get("gex", {}))
+        history.save(db, history.publication_rows(now, metrics))
         new_gex = metrics.get("gex", {}).get("value") is not None
         for key, value in metrics.items():
             previous = state["metrics"].get(key, {})
@@ -111,8 +120,10 @@ def publish(db, now, metrics, *, pool=None, curve=None):
             state["pool"] = pool
         if curve is not None and not curve.is_fallback:
             maturities = {"1M": .0833, "3M": .25, "6M": .5, "1Y": 1, "2Y": 2, "5Y": 5, "10Y": 10, "30Y": 30}
-            state["rates"] = {k: round(curve.get_rate(v)*100, 3) for k, v in maturities.items()}
+            state["rates"] = {k: round(curve.curve[v]*100, 3) for k, v in maturities.items()
+                              if v in curve.curve}
             state["rate_asof"] = curve.asof
+            state["rate_tenors"] = dict(curve.curve)
         state["timestamp"] = now.isoformat()
         db.execute("INSERT OR REPLACE INTO publication VALUES(1, ?)", (json.dumps(state, allow_nan=False),))
 

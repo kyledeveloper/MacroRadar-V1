@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 from radar.application import dashboard
 from radar.collector import run
+from radar.core.rates import RateCurve
 from radar.data.store import writer, publish
+from radar.macro import markets
 
 NOW = datetime.fromisoformat('2026-10-09T19:55:00Z')
 
@@ -65,9 +67,7 @@ class AuditTests(unittest.TestCase):
         self.assertIsNone(state()['next_run_at'])
 
     def test_curve_and_unsynchronized_recent_legs(self):
-        from types import SimpleNamespace
-        curve = SimpleNamespace(is_fallback=False, asof="2026-10-08",
-                                get_rate=lambda years: {2:.03, 10:.035}.get(years, .04))
+        curve = RateCurve({.25:.04, 2:.03, 10:.035}, asof="2026-10-08")
         with writer(self.root) as db:
             publish(db, NOW, dict(vix=quote(25, (NOW-timedelta(minutes=6)).isoformat()),
                                   vix3m=quote(20, NOW.isoformat()),
@@ -77,6 +77,19 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(view["yield_curve"]["is_inverted_10y_3m"])
         self.assertEqual(view["metrics"]["ratio"]["reason"], "quote_mismatch")
         self.assertIsNone(view["vix_structure"]["is_extreme_fear"])
+
+    def test_published_treasury_yields_are_the_source_tenors(self):
+        fields = dict(BC_1MONTH="4", BC_3MONTH="4", BC_2YEAR="3", BC_7YEAR="4.5", BC_10YEAR="2.9")
+        with patch.object(markets, "_treasury", return_value=("2026-10-08", fields)):
+            curve, rate, spread = markets.rates(NOW)
+        self.assertGreater(curve.get_rate(10), curve.get_rate(2))
+        with writer(self.root) as db:
+            publish(db, NOW, dict(rate10=rate, spread=spread), curve=curve)
+        view = dashboard(self.root, NOW)
+        self.assertEqual(view["metrics"]["rate10"]["value"], 2.9)
+        self.assertEqual(view["metrics"]["spread"]["regime"], "INVERTED")
+        self.assertEqual(view["yield_curve"]["spread_10y_2y_bps"], -10)
+        self.assertNotIn("5Y", view["yield_curve"]["rates"])
 
     def test_overdue_and_exclusive_lifetime(self):
         from radar.data.store import collector_lifetime

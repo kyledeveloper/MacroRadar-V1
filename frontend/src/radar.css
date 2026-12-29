@@ -178,3 +178,42 @@ dd { text-align:right; overflow-wrap:anywhere }
 .researchReasons { font-size:12px; overflow-wrap:anywhere; }
 dialog { max-height:90dvh; overflow-y:auto; }
 .refreshStatus { margin: -6px 0 14px; font-size: 13px; color: var(--sub) }
+
+dialog { width:min(640px, calc(100% - 24px)) }
+dialog article { padding:clamp(16px,4vw,30px) }
+.detailHead { margin-bottom:8px }
+.detailValue { font-size:clamp(31px,6vw,42px); margin-bottom:8px; letter-spacing:-.025em }
+.metricHistory { background:#f3f8f7; border:1px solid #e0ebe8; border-radius:14px; padding:14px; margin:20px 0 }
+.historyHeading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px }
+.historyHeading h3 { margin:0; padding:0 }
+.historyHeading select { max-width:48%; font:inherit; font-size:12px; color:inherit; background:white;
+  border:1px solid #d3e2de; border-radius:7px; padding:5px }
+.metricReference p, .metricHistory p { font-size:12px; margin:0 0 7px }
+.metricReference { padding-bottom:14px }
+.metricReference h3 { padding-top:0 }
+.metricReference ul { list-style:none; padding:0; margin:10px 0; display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr)); gap:7px }
+.metricReference li { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; font-size:12px }
+.historyReading { display:flex; align-items:baseline; flex-wrap:wrap; gap:2px 9px;
+  min-height:26px; font-size:12px; color:var(--sub); margin-top:10px; font-variant-numeric:tabular-nums }
+.historyReading strong { color:#153d37; font-size:14px }
+.historyReading small { color:#8e5009 }
+.historyPlot { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px; padding-top:4px }
+.historyAxis { height:154px; display:flex; flex-direction:column; justify-content:space-between; padding:4px 0;
+  font-size:10px; color:var(--sub); text-align:right; font-variant-numeric:tabular-nums }
+.historyAxis span:only-child { margin:auto 0 }
+.historyGraph { position:relative; cursor:crosshair }
+.historyGraph:focus-within { outline:2px solid #367f70; outline-offset:3px; border-radius:4px }
+.historyGraph svg { display:block; width:100%; height:154px; overflow:visible }
+.historyDates { display:flex; justify-content:space-between; color:var(--sub); font-size:10px; padding-top:2px }
+.chartGrid { stroke:#d9e6e3; vector-effect:non-scaling-stroke }
+.chartLine { fill:none; stroke:#147761; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke }
+.chartPoint { fill:#147761; stroke:white; stroke-width:1; vector-effect:non-scaling-stroke }
+.chartEstimate { fill:#cb7c15; stroke:white; stroke-width:1; vector-effect:non-scaling-stroke }
+.chartCursor { stroke:#8eaaa4; stroke-dasharray:3 3; vector-effect:non-scaling-stroke }
+.chartKeyboard { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none }
+
+.metricReference .referenceLabel { font-weight:600; background:none; border:0; padding:0 }
+.metricReference .referenceLabel.health-good { color:#006857 }
+.metricReference .referenceLabel.health-caution { color:#8e5009 }
+.metricReference .referenceLabel.health-risk { color:#9f2417 }

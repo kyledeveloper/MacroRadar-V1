@@ -40,10 +40,18 @@ def synchronized(now, vix, term):
             and abs(datetime.fromisoformat(left) - datetime.fromisoformat(right)) <= timedelta(minutes=5))
 
 
-def volatility_pair(now):
-    pair = (index("VIX", now), index("VIX3M", now))
+def volatility_pair(now, *, close_only=False, baselines=None):
+    if close_only:
+        return tuple(index(symbol, now, close_only=True) for symbol in ("VIX", "VIX3M"))
+    symbols = ("VIX", "VIX3M")
+    pair = tuple(index(symbol, now) if baselines is None else
+                 index(symbol, now, baseline=baselines.get(symbol, missing("Cboe")))
+                 for symbol in symbols)
     if synchronized(now, *pair):
         return pair
+    if baselines is not None:
+        daily = tuple(baselines.get(symbol, missing("Cboe")) for symbol in symbols)
+        return daily if synchronized(now, *daily) else pair
     if all(m["status"] == "fresh" for m in pair):
         try:
             daily = tuple(m if len(m["observed_at"]) == 10 else _daily(symbol, now)
@@ -81,24 +89,35 @@ def _delayed(symbol, now):
     return _index_reading(symbol, now, "Cboe delayed quote", observed, raw, change)
 
 
-def _daily(symbol, now):
+def daily_rows(symbol, *, tail=None):
     url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
     lines = http.get(url).decode("utf-8-sig").splitlines()
-    rows = csv.DictReader([lines[0], *lines[max(1, len(lines) - 10):]])
+    rows = csv.DictReader(lines if tail is None else [lines[0], *lines[max(1, len(lines) - tail):]])
     by_date = {}
     for row in rows:
         day = datetime.strptime(row["DATE"], "%m/%d/%Y").date().isoformat()
-        if day <= latest_completed_session_date(now):
-            by_date[day] = number(row.get(symbol, row.get("CLOSE")), *_BOUNDS[symbol])
+        raw = row.get(symbol, row.get("CLOSE"))
+        if raw not in ("", None):
+            try:
+                by_date[day] = number(raw, *_BOUNDS[symbol])
+            except ValueError:
+                continue
+    return by_date
+
+
+def _daily(symbol, now):
+    completed = latest_completed_session_date(now)
+    by_date = {day: value for day, value in daily_rows(symbol, tail=10).items() if day <= completed}
     day = max(by_date)
     prev = previous_sessions(date.fromisoformat(day), 2)[0]
     change = by_date[day] - by_date[prev] if prev in by_date else None
     return _index_reading(symbol, now, "Cboe daily close", day, by_date[day], change)
 
 
-def index(symbol, now):
+def index(symbol, now, *, close_only=False, baseline=None):
     result = missing("Cboe")
-    for fetch in (_delayed, _daily):
+    fetches = (_daily,) if close_only else (_delayed,) if baseline is not None else (_delayed, _daily)
+    for fetch in fetches:
         try:
             candidate = fetch(symbol, now)
         except FEED_ERRORS:
@@ -106,7 +125,7 @@ def index(symbol, now):
         if candidate["status"] == "fresh":
             return candidate
         result = candidate
-    return result
+    return baseline if baseline is not None and baseline["status"] == "fresh" else result
 
 
 def _regime(ratio, prior):

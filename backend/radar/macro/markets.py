@@ -18,23 +18,26 @@ _TENORS = {
 }
 
 
+def treasury_year(year, table):
+    url = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
+           f"?data={table}&field_tdr_date_value={year}")
+    document = ElementTree.fromstring(http.get(url))
+    entries = {}
+    for entry in document.findall(".//{*}entry"):
+        fields = {el.tag.split("}")[-1]: el.text for el in entry.iter() if el.text}
+        if "NEW_DATE" in fields:
+            day = datetime.fromisoformat(fields["NEW_DATE"]).date().isoformat()
+            entries[day] = fields
+    return entries
+
+
 def _treasury(now, table):
     completed = latest_completed_session_date(now)
-    year = to_ny_time(now).year
-    for feed_year in dict.fromkeys([year, int(completed[:4])]):
-        url = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
-               f"?data={table}&field_tdr_date_value={feed_year}")
-        document = ElementTree.fromstring(http.get(url))
-        entries = {}
-        for entry in document.findall(".//{*}entry"):
-            fields = {el.tag.split("}")[-1]: el.text for el in entry.iter() if el.text}
-            if "NEW_DATE" not in fields:
-                continue
-            day = datetime.fromisoformat(fields["NEW_DATE"]).date().isoformat()
-            if day <= completed:
-                entries[day] = fields
-        if entries:
-            day = max(entries)
+    for year in dict.fromkeys([to_ny_time(now).year, int(completed[:4])]):
+        entries = treasury_year(year, table)
+        eligible = [day for day in entries if day <= completed]
+        if eligible:
+            day = max(eligible)
             return day, entries[day]
     raise ValueError("missing_treasury_date")
 
@@ -49,8 +52,8 @@ def rates(now):
     if not {0.0833, .25, 2., 10.}.issubset(tenors):
         raise ValueError("incomplete_yield_curve")
     curve = RateCurve(tenors, asof=day, is_frozen=True)
-    rate10 = curve.get_rate(10)
-    spread = round((rate10 - curve.get_rate(2)) * 10000, 1)
+    rate10 = tenors[10.]
+    spread = round((rate10 - tenors[2.]) * 10000, 1)
     nominal = reading(now, "US Treasury", day, round(rate10 * 100, 3))
     slope = reading(now, "US Treasury", day, spread, spread_regime(spread))
     if nominal["status"] != "fresh":
@@ -65,20 +68,25 @@ def real_rate(now):
     return reading(now, "US Treasury TIPS", day, value, regime)
 
 
-def credit(now):
-    completed = latest_completed_session_date(now)
-    first = date.fromisoformat(completed) - timedelta(days=7)
+def credit_rows(first):
     data = http.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2&cosd={first}")
     rows = csv.reader(data.decode("utf-8-sig").splitlines())
     if next(rows, [None])[-1] != "BAMLH0A0HYM2":
         raise ValueError("wrong_credit_series")
-    for day, raw in reversed(list(rows)):
-        if raw in ("", ".") or day > completed:
-            continue
-        value = round(number(raw, 1, 30) * 100, 1)
-        regime = "TIGHT" if value < 350 else "CAUTION" if value <= 500 else "DISTRESS"
-        return reading(now, "FRED BAMLH0A0HYM2", day, value, regime)
-    raise ValueError("missing_credit_series")
+    return {day: round(number(raw, 1, 30) * 100, 1)
+            for day, raw in rows if raw not in ("", ".")}
+
+
+def credit(now):
+    completed = latest_completed_session_date(now)
+    first = date.fromisoformat(completed) - timedelta(days=7)
+    values = credit_rows(first)
+    if not (eligible := [day for day in values if day <= completed]):
+        raise ValueError("missing_credit_series")
+    day = max(eligible)
+    value = values[day]
+    regime = "TIGHT" if value < 350 else "CAUTION" if value <= 500 else "DISTRESS"
+    return reading(now, "FRED BAMLH0A0HYM2", day, value, regime)
 
 
 def _chart(symbol, period):
@@ -90,11 +98,22 @@ def _chart(symbol, period):
 
 
 def move(now):
-    meta = _chart("%5EMOVE", "5d")["meta"]
+    chart = _chart("%5EMOVE", "5d")
+    meta = chart["meta"]
     observed = datetime.fromtimestamp(number(meta["regularMarketTime"]), timezone.utc)
-    value = round(number(meta["regularMarketPrice"], 30, 300), 1)
+    session = latest_completed_session_date(now)
+    # A dated daily bar can still be forming, so use it only outside cash trading.
+    close_only = to_ny_time(observed).date().isoformat() <= session
+    bars = daily.chart_bars(chart) if close_only and "timestamp" in chart else {}
+    close = bars.get(date.fromisoformat(session))
+    if close is not None:
+        value = round(number(close, 30, 300), 1)
+        stamp = session
+    else:
+        value = round(number(meta["regularMarketPrice"], 30, 300), 1)
+        stamp = observed.isoformat()
     regime = "CALM" if value < 90 else "NORMAL" if value <= 120 else "TURBULENCE"
-    return reading(now, "Yahoo Finance MOVE", observed.isoformat(), value, regime)
+    return reading(now, "Yahoo Finance MOVE", stamp, value, regime, eod=close is not None)
 
 
 def volatility(now):
@@ -102,20 +121,24 @@ def volatility(now):
     completed = latest_completed_session_date(now)
     days = previous_sessions(date.fromisoformat(completed), 21)
     prices, source = daily.closes("SPY", [date.fromisoformat(d) for d in days])
+    return reading(now, source + " SPY", completed, hv20(prices), require_latest=True)
+
+
+def hv20(prices):
     returns = [math.log(b / a) for a, b in zip(prices, prices[1:])]
     mean = sum(returns) / len(returns)
     variance = sum((item - mean) ** 2 for item in returns) / (len(returns) - 1)
     hv = number(math.sqrt(variance) * math.sqrt(252.), .01, 1.5)
-    return reading(now, source + " SPY", completed, hv * 100, require_latest=True)
+    return hv * 100
 
 
 def premium(now, vix, hv):
     source = "Cboe VIX / " + hv["source"]
     if not all(item["status"] == "fresh" for item in (vix, hv)):
         return missing(source)
-    if vix["observed_at"][:10] != hv["observed_at"]:
+    if vix["observed_at"] != hv["observed_at"]:
         return missing(source, "session_mismatch")
     value = round(vix["value"] - hv["value"], 2)
     regime = "RICH_PREMIUM" if value > 3 else "BALANCED" if value >= 0 else "NEGATIVE_VRP"
-    return reading(now, source, hv["observed_at"], value, regime, require_latest=True)
+    return reading(now, source, hv["observed_at"], value, regime, require_latest=True, eod=True)
 

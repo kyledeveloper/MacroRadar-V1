@@ -7,9 +7,10 @@ import unittest
 from unittest.mock import patch
 
 from radar.api import response
-from radar.collector import refresh, pool_due
+from radar.collector import refresh, pool_due, research_timing, run, spy_due
 from radar.core.rates import RateCurve
 from radar.data.store import writer
+from radar.macro import FeedSchedule, collect, daily_window
 
 NOW = datetime(2026,10,9,22,tzinfo=timezone.utc)
 
@@ -96,3 +97,78 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(pool_due(pool, opened))
         self.assertFalse(pool_due(dict(pool, attempted_at=opened.isoformat()), opened+timedelta(hours=2)))
         self.assertFalse(pool_due(dict(pool, breadth_count=503), opened))
+
+    def test_daily_feeds_skip_completed_reads_and_retry_missing_feeds(self):
+        schedule = FeedSchedule()
+        schedule.curve = RateCurve({2: .03, 10: .04}, asof="2026-10-09")
+        close = dict(status="fresh", observed_at="2026-10-09", value=20, source="Cboe daily close")
+        cached = {key: close for key in ("vix", "vix3m", "skew", "vvix", "pc", "tips", "hv20")}
+        cached["move"] = dict(close, eod=True)
+        monday = datetime.fromisoformat("2026-10-12T10:45:00-04:00")
+        with patch("radar.data.http.get", side_effect=AssertionError("unexpected request")), \
+             patch("radar.macro.markets.move", return_value=cached["move"]), \
+             patch("radar.macro.cboe._delayed", side_effect=TimeoutError), \
+             patch("radar.macro.markets.credit", side_effect=TimeoutError) as credit:
+            _, first = collect(monday, self.root, schedule=schedule, previous=cached)
+            self.assertIn("hy", first)
+            _, skipped = collect(monday + timedelta(minutes=15), self.root, schedule=schedule, previous=cached)
+            self.assertNotIn("hy", skipped)
+            collect(monday + timedelta(hours=1), self.root, schedule=schedule, previous=cached)
+            collect(monday + timedelta(hours=4, minutes=45), self.root, schedule=schedule, previous=cached)
+            self.assertEqual(credit.call_count, 2)
+        self.assertTrue((self.root / "cboe-closes.json").exists())
+
+    def test_daily_windows_track_close_and_vendor_release(self):
+        for key, first in (("hv20", "16:20"), ("spy", "16:30"), ("cboe", "16:45"),
+                           ("move", "16:45"), ("pc", "17:30"), ("rate10", "18:00"), ("tips", "18:00")):
+            start = datetime.fromisoformat(f"2026-10-09T{first}:00-04:00")
+            self.assertFalse(daily_window(key, start - timedelta(minutes=1)), key)
+            self.assertTrue(daily_window(key, start), key)
+            self.assertFalse(daily_window(key, NOW.replace(hour=2) + timedelta(days=1)), key)
+        self.assertTrue(daily_window("cboe", datetime.fromisoformat("2026-11-27T13:45:00-05:00")))
+        self.assertFalse(daily_window("hy", NOW))
+
+    def test_research_wakes_at_window_start_and_retries_until_success(self):
+        before = datetime.fromisoformat("2026-10-09T15:29:00-04:00")
+        due, reserve_end = research_timing(before, None)
+        self.assertEqual(due, before + timedelta(minutes=1))
+        self.assertEqual(reserve_end, due + timedelta(minutes=15))
+        retry, _ = research_timing(due, (due, False))
+        self.assertEqual(retry, due + timedelta(minutes=3))
+        next_day, _ = research_timing(due, (due, True))
+        self.assertEqual(next_day.date().isoformat(), "2026-10-12")
+
+    def test_research_loop_runs_between_regular_ticks_without_publishing_dashboard(self):
+        now = datetime.fromisoformat("2026-10-09T19:29:00+00:00")
+        delays = []
+
+        def sleep(delay):
+            nonlocal now
+            delays.append(delay)
+            if len(delays) == 2:
+                raise KeyboardInterrupt
+            now += timedelta(seconds=delay)
+
+        with patch("radar.collector.datetime", wraps=datetime) as wall_clock, \
+             patch("radar.collector.research_enabled", return_value=True), \
+             patch("radar.collector.collect_spy", return_value={}) as spy, \
+             patch("radar.collector.eligible_sample", return_value=True), \
+             patch("radar.collector.refresh") as regular, \
+             patch("radar.collector.time.sleep", side_effect=sleep):
+            wall_clock.now.side_effect = lambda tz=None: now
+            with self.assertRaises(KeyboardInterrupt):
+                run(self.root, None, 900)
+        self.assertEqual(delays, [60, 900])
+        spy.assert_called_once()
+        regular.assert_not_called()
+
+    def test_nasdaq_checks_once_after_close_even_with_same_day_intraday_snapshot(self):
+        schedule = FeedSchedule()
+        snapshot = dict(source="Nasdaq public delayed", status="fresh", value=1,
+                        source_asof="2026-10-09", source_date_conflict=False,
+                        fetched_at="2026-10-09T15:55:00-04:00")
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(spy_due(schedule, NOW, snapshot, None))
+            self.assertFalse(spy_due(schedule, NOW + timedelta(minutes=15), snapshot, None))
+            closed = dict(snapshot, fetched_at=NOW.isoformat(), valuation_at="2026-10-09T16:00:00-04:00")
+            self.assertFalse(spy_due(schedule, NOW + timedelta(hours=2), closed, None))

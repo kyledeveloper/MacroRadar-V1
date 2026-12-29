@@ -1,10 +1,12 @@
 """Run with python3.12 -m radar from the backend directory."""
 import argparse
+from datetime import datetime, timezone
 import logging
 import os
 from pathlib import Path
 
-from . import api, collector
+from . import api, backfill, collector
+from .data.history import KEYS
 
 
 def main():
@@ -19,9 +21,11 @@ def main():
     job = sub.add_parser("collect", help="Update public metrics and the equity universe")
     job.add_argument("--once", action="store_true")
     job.add_argument("--macro-only", action="store_true", help="Skip the equity universe")
-    job.add_argument("--interval", type=int, default=900, help="Seconds between runs (minimum 60)")
+    job.add_argument("--interval", type=int, default=900, help="Seconds between schedule checks (minimum 60)")
     load = sub.add_parser("import", help="Import raw, dated call quotes")
     load.add_argument("csv", type=Path)
+    history = sub.add_parser("backfill", help="Backfill dated EOD metric history")
+    history.add_argument("--days", type=int, default=30, choices=(30, 90, 365))
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     root = args.data.expanduser().resolve()
@@ -35,6 +39,11 @@ def main():
     symbols = [s.strip() for s in raw.split(",")] if raw else None
     if args.command == "import":
         print("Imported observations:", collector.ingest(root, args.csv, symbols))
+    elif args.command == "backfill":
+        start, end, expected, counts = backfill.run(root, datetime.now(timezone.utc), args.days, symbols)
+        print(f"{start} – {end} ({expected} NYSE sessions)")
+        for key in KEYS:
+            print(f"{key}: {counts.get(key, 0)}/{expected}")
     else:
         if args.interval < 60:
             parser.error("--interval must be at least 60 seconds")

@@ -38,12 +38,19 @@ def _stop(exc):
     return None
 
 
+def _transient(exc):
+    if isinstance(exc, HTTPError):
+        return exc.code >= 500 or exc.code == 408
+    return isinstance(exc, (OSError, HTTPException))
+
+
 class _PublicOutage(OSError):
     """Consecutive transport failures after the HTTP layer exhausted retries."""
 
 
 def _breadth(db, symbols, day, headers):
     failures = 0
+    retry = False
     dates = providers.trading_dates(day)
     if headers:
         adjusted = providers.bars(symbols, day, headers, "split")
@@ -61,18 +68,19 @@ def _breadth(db, symbols, day, headers):
         except _FEED_ERRORS as exc:
             if _stop(exc):
                 raise
-            failed = isinstance(exc, (OSError, HTTPException))
-            if isinstance(exc, HTTPError):
-                failed = exc.code >= 500 or exc.code == 408
+            failed = _transient(exc)
+            retry |= failed
             failures = failures + 1 if failed else 0
             if not headers and failures >= 3:
                 raise _PublicOutage() from exc
             logger.info("No aligned 50-day history for %s (%s)", symbol, type(exc).__name__)
+    return retry
 
 
 def _samples(db, symbols, day, clock, rates, headers):
     raw = providers.bars(symbols, day, headers, "raw")
     cash = providers.dividends(symbols, day, headers)
+    retry = False
     for symbol in symbols:
         try:
             providers.pace()
@@ -81,10 +89,12 @@ def _samples(db, symbols, day, clock, rates, headers):
         except _FEED_ERRORS as exc:
             if _stop(exc):
                 raise
+            retry |= _transient(exc)
             logger.info("No aligned IV evidence for %s (%s)", symbol, type(exc).__name__)
             continue
         with db:
             store.save_iv(db, sample)
+    return retry
 
 
 def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
@@ -122,16 +132,18 @@ def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
             batch = pending[offset:offset+batch_size]
             try:
                 if kind == "prices":
-                    _breadth(db, batch, day, headers)
+                    retry = _breadth(db, batch, day, headers)
                 else:
-                    _samples(db, batch, day, clock, rates, headers)
+                    retry = _samples(db, batch, day, clock, rates, headers)
+                if retry:
+                    reason = "provider_error"
             except _FEED_ERRORS as exc:
                 reason = _stop(exc) or "provider_error"
                 logger.warning("Equity batch failed (%s)", type(exc).__name__)
                 if _stop(exc) or isinstance(exc, _PublicOutage):
                     store.pool_record(db, name, day, pool, clock(), reason)
                     return
-    store.pool_record(db, name, day, pool, now, reason)
+    store.pool_record(db, name, day, pool, clock(), reason)
 
 
 def summary(db: sqlite3.Connection, now: datetime, symbols: list[str] | None = None) -> dict:
@@ -148,7 +160,7 @@ def summary(db: sqlite3.Connection, now: datetime, symbols: list[str] | None = N
                   attempted_at=None, version=None, breadth_source=None)
     if record and json.loads(record["members"]) == pool:
         result.update(attempted_at=record["attempted_at"], version=record["version"],
-                      reason=record["reason"] or "insufficient_history")
+                      reason=record["reason"] or "insufficient_history", collection_reason=record["reason"])
     if not pool or not db.execute("SELECT 1 FROM sqlite_master WHERE name='equity_iv'").fetchone():
         return result
     if not is_completed_baseline_fresh(day, now):

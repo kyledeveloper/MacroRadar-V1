@@ -34,15 +34,22 @@ cd backend
 python3.12 -m radar collect
 ```
 
-Open the [local dashboard](http://127.0.0.1:8766/). The loop waits 900 seconds after each pass by default and schedules the pool by completed US session. Keep it running through the close. The page reads the last published snapshot once per minute and on manual refresh. Initial results may be partial. Stopping the collector leaves the local data available with age checks on each read.
+Open the [local dashboard](http://127.0.0.1:8766/). During the session the collector checks for due feeds 900 seconds after the previous pass by default. The page reads the last published snapshot once per minute and on manual refresh.
+
+In Eastern time, the first checks after the cash close are at 15 minutes for the equity pool, 20 for HV20, 30 for the Nasdaq SPY reference, 45 for Cboe closes and MOVE, and 90 for P/C. Treasury and TIPS start at 18:00. These feeds can retry through 21:00 and from 08:00 to 12:00 the next trading day. FRED HY OAS uses the next trading day's 10:45–15:30 window. Missing daily macro values are retried at least an hour apart. The first-check buffers for public endpoints allow for publication delays. The collector caches Cboe closes and updates VRP when the VIX and SPY close data match by session.
+
+When Alpaca OPRA/SIP is configured, the SPY research sample has a separate 15:30 collection time on normal trading days, with retries every three minutes before 15:45.
 
 | Command from backend | Purpose |
 | --- | --- |
 | `python3.12 -m radar collect --once` | Run a full pass, including the pool. Use this to retry gaps or apply a changed universe |
 | `python3.12 -m radar collect --once --macro-only` | Refresh macro and SPY without the pool |
 | `RADAR_SYMBOLS=AAPL,MSFT,BRK.B python3.12 -m radar collect --once` | Replace the default S&P 500 list |
+| `python3.12 -m radar backfill --days 30` | Backfill 30 calendar days ending on the last completed NYSE session |
 | `python3.12 -m radar import /path/to/history.csv` | Stop the loop first, then import dated raw observations |
 | `python3.12 -m radar serve --mode offline --static ../frontend/dist` | Read existing snapshots on port 8765 by default |
+
+Each metric detail shows the dashboard’s reference bands or the context to use for comparison, plus 30, 90 or 365 calendar days of EOD history. The SQLite table `metric_eod` uses one row per metric and New York session. Missing sessions stay blank. SPY close estimates carry a separate label. Breadth and IV Rank backfill require dated constituent records and enough underlying evidence.
 
 ## Data requirements
 

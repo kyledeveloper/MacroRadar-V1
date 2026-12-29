@@ -71,14 +71,7 @@ def closes(symbol: str, days: list[date], *, asof: datetime | None = None) -> tu
     if not re.fullmatch(r"[A-Z]{1,6}(?:\.[A-Z])?", symbol) or len(days) < 2 or days != sorted(set(days)):
         raise ValueError("Invalid history request")
     chart = _chart(symbol, "3mo")
-    values = chart["indicators"]["quote"][0]["close"]
-    bars = {}
-    for stamp, value in zip(chart["timestamp"], values, strict=True):
-        day = datetime.fromtimestamp(stamp, NY_TZ).date()
-        if days[0] <= day <= days[-1]:
-            if day in bars:
-                raise ValueError("Duplicate daily bar")
-            bars[day] = value
+    bars = chart_bars(chart, days[0], days[-1])
     if list(bars) not in (days, days[:-1]):
         raise ValueError("Nonconsecutive history")
     prices = [_price(bars[day]) for day in days[:-1]]
@@ -88,3 +81,15 @@ def closes(symbol: str, days: list[date], *, asof: datetime | None = None) -> tu
     prices.append(_previous(symbol, days[-1], asof))
     _verify(symbol, days, prices)
     return prices, "Yahoo previous close verified by StockAnalysis"
+
+
+def chart_bars(chart, first=date.min, last=date.max):
+    values = chart["indicators"]["quote"][0]["close"]
+    bars = {}
+    for stamp, value in zip(chart["timestamp"], values, strict=True):
+        day = datetime.fromtimestamp(stamp, NY_TZ).date()
+        if first <= day <= last:
+            if day in bars:
+                raise ValueError("Duplicate daily bar")
+            bars[day] = value
+    return bars

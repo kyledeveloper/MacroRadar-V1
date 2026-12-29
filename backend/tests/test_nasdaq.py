@@ -195,12 +195,12 @@ class NasdaqTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             spy.estimate(snap,self.rates)
 
-    def test_date_only_evidence_cannot_make_old_missing_or_invalid_data_current(self):
+    def test_date_only_evidence_can_support_reference_without_a_current_signal(self):
         good_trade = self.payload['data']['lastTrade']
         for last_trade, table_asof, expected_date, expected_status in (
             (good_trade, None, '2026-10-09', 'fresh'),
-            ('LAST TRADE: $600.00 (AS OF OCT 9, 2026)', None, '2026-10-09', 'stale'),
-            ('LAST TRADE: $600.00 (AS OF OCT 9, 2026)', '2026-10-09T18:59:00Z', '2026-10-09', 'stale'),
+            ('LAST TRADE: $600.00 (AS OF OCT 9, 2026)', None, '2026-10-09', 'reference'),
+            ('LAST TRADE: $600.00 (AS OF OCT 9, 2026)', '2026-10-09T18:59:00Z', '2026-10-09', 'reference'),
             ('LAST TRADE: $600.00 (AS OF OCT 8, 2026)', None, '2026-10-08', 'stale'),
             ('LAST TRADE: $600.00 (AS OF OCT 12, 2026)', None, None, 'stale'),
             ('LAST TRADE: $600.00 (AS OF OCT 10, 2026)', None, None, 'stale'),
@@ -223,8 +223,9 @@ class NasdaqTests(unittest.TestCase):
                 self.assertTrue(current['quote_time_unknown'])
                 self.assertIsNone(current['observed_at'])
                 self.assertIsNotNone(current['value'])
-                if expected_status == 'stale':
+                if expected_status != 'fresh':
                     self.assertEqual(current['regime'], 'UNAVAILABLE')
+                    self.assertNotIn('model_regime', current)
                 if table_asof == '2026-10-09T18:16:00Z':
                     self.assertEqual(_current('gex', estimate, NOW + timedelta(minutes=2))['status'], 'stale')
                 if table_asof == '2026-10-09T19:01:00Z':
@@ -241,7 +242,7 @@ class NasdaqTests(unittest.TestCase):
             ('DEC 24, 2026 12:59 PM ET', '2026-12-24T17:59:30+00:00',
              ('261228', '270108', '270129'), '2026-12-24T12:59:00-05:00', 'fresh'),
             ('DEC 24, 2026 1:00 PM ET', '2026-12-24T18:00:30+00:00',
-             ('261228', '270108', '270129'), '2026-12-24T13:00:00-05:00', 'stale'),
+             ('261228', '270108', '270129'), '2026-12-24T13:00:00-05:00', 'reference'),
             ('NOV 26, 2026 10:19 AM ET', '2026-11-26T15:19:30+00:00',
              ('261127', '261211', '261231'), None, 'stale'),
         ):
@@ -259,7 +260,7 @@ class NasdaqTests(unittest.TestCase):
                 gex = _current('gex', book['gex'], fetch_time)
                 self.assertEqual(gex['status'], expected_status)
                 if label == 'DEC 24, 2026 12:59 PM ET':
-                    self.assertEqual(_current('gex', gex, fetch_time + timedelta(seconds=30))['status'], 'stale')
+                    self.assertEqual(_current('gex', gex, fetch_time + timedelta(seconds=30))['status'], 'reference')
 
     def test_nasdaq_underlying_time_must_be_supported_at_fetch_and_read(self):
         for label, expected in (
@@ -301,18 +302,65 @@ class NasdaqTests(unittest.TestCase):
                               if estimated else dict(observed_at=stamp.isoformat()))
                     metric = dict(fields, value=1, status='fresh', regime='POSITIVE_GAMMA')
                     self.assertEqual(_current('gex', metric, stamp)['status'], 'fresh')
-                    self.assertEqual(_current('gex', metric, close)['status'], 'stale')
+                    expected = 'reference' if estimated else 'stale'
+                    self.assertEqual(_current('gex', metric, close)['status'], expected)
                     self.assertEqual(_current('gex', metric, close)['value'], metric['value'])
                     after_close = dict(metric, fetched_at=close.isoformat()) if estimated else dict(
                         metric, observed_at=close.isoformat())
-                    self.assertEqual(_current('gex', after_close, close)['status'], 'stale')
+                    self.assertEqual(_current('gex', after_close, close)['status'], expected)
         before_open = datetime(2026, 10, 9, 13, 29, tzinfo=timezone.utc)
         for day in (before_open, before_open + timedelta(days=1, hours=1),
                     datetime(2026, 11, 26, 15, tzinfo=timezone.utc)):
             metric = dict(value=1, status='fresh', quality='estimated', quote_time_unknown=True,
                           source_date_conflict=False, coverage_limited=False,
                           observed_at=None, source_asof=day.date().isoformat(), fetched_at=day.isoformat())
-            self.assertEqual(_current('gex', metric, day + timedelta(minutes=1))['status'], 'stale')
+            self.assertEqual(_current('gex', metric, day + timedelta(seconds=30))['status'], 'stale')
+
+    def test_reference_survives_holiday_and_weekend_until_next_open(self):
+        self.payload = sample(('261228', '270108', '270129'))
+        self.payload['data']['lastTrade'] = 'LAST TRADE: $600.00 (AS OF DEC 24, 2026)'
+        fetched = datetime.fromisoformat('2026-12-24T19:30:00-05:00')
+        reopening = datetime.fromisoformat('2026-12-28T09:30:00-05:00')
+        report = spy.estimate(nasdaq.parse(self.payload, fetched), self.rates)
+        report['flip'].update(value=600.5, status='fresh')
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with writer(root) as db:
+                publish(db, fetched, report)
+            premarket = dashboard(root, reopening - timedelta(seconds=1))
+            self.assertIsNone(premarket['extended_macro']['tier3_breadth']['spy_zero_gamma_level'])
+            for key in ('gex', 'flip'):
+                reading = premarket['metrics'][key]
+                self.assertEqual(reading['status'], 'reference')
+                self.assertEqual(reading['value'], report[key]['value'])
+                self.assertNotIn('model_regime', reading)
+                self.assertNotIn('crossings', reading)
+                reloaded = dict(report[key], fetched_at=reopening.isoformat())
+                self.assertEqual(_current(key, reloaded, reopening)['status'], 'stale')
+                failed = dict(report[key], status='stale', reason='source_error')
+                self.assertEqual(_current(key, failed, fetched)['reason'], 'source_error')
+
+    def test_reference_valuation_and_inventory_do_not_follow_retrieval_clock(self):
+        self.payload = sample(('261012', '261023', '261120', '261125'))
+        self.payload['data']['lastTrade'] = 'LAST TRADE: $600.00 (AS OF OCT 9, 2026)'
+        cases = (
+            '2026-10-09T17:00:00-04:00',
+            '2026-10-11T17:00:00-04:00',
+            '2026-10-12T09:00:00-04:00',
+        )
+        results = []
+        for clock in cases:
+            fetched = datetime.fromisoformat(clock)
+            with patch('radar.data.http.get', return_value=json.dumps(self.payload).encode()) as get, \
+                    patch('radar.data.nasdaq.monotonic', side_effect=[0, 0]):
+                snapshot = nasdaq.fetch(fetched)
+            self.assertIn('fromdate=2026-10-09', get.call_args.args[0])
+            self.assertEqual(snapshot.valuation.isoformat(), '2026-10-09T16:00:00-04:00')
+            report = spy.estimate(snapshot, self.rates)
+            self.assertEqual(report['gex']['fetched_at'], fetched.isoformat())
+            self.assertEqual(_current('gex', report['gex'], fetched)['status'], 'reference')
+            results.append((report['gex']['net_usd'], report['gex']['included'], report['flip']['value']))
+        self.assertEqual(results, [results[0]] * len(cases))
 
     def test_pre_p0_snapshot_remains_visible_without_legacy_actionable_flip(self):
         with TemporaryDirectory() as tmp:

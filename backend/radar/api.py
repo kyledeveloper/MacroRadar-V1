@@ -6,14 +6,26 @@ import logging
 import mimetypes
 import os
 import sqlite3
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .application import dashboard
+from .data.history import KEYS, read_history
 
 
-def response(path, root, now, mode):
+def response(path, root, now, mode, query=""):
     if path == "/health":
         return 200, b'{"status":"ok"}'
+    if path == "/api/v1/history":
+        params = parse_qs(query, keep_blank_values=True)
+        metrics, periods = params.get("metric", []), params.get("days", ["30"])
+        if len(metrics) != 1 or metrics[0] not in KEYS or len(periods) != 1 or periods[0] not in {"30", "90", "365"}:
+            return 400, b'{"error":"invalid_history_query"}'
+        try:
+            result = read_history(root, now, metrics[0], int(periods[0]), demo=mode == "demo")
+            return 200, json.dumps(result, allow_nan=False).encode()
+        except (sqlite3.Error, ValueError, OSError):
+            logging.exception("Cannot read metric history")
+            return 503, b'{"error":"history_unavailable"}'
     if path != "/api/v1/macro":
         return 404, b'{"error":"not_found"}'
     try:
@@ -30,7 +42,8 @@ def serve(root, mode, host, port, static=None):
             self.do_GET()
 
         def do_GET(self):
-            path = urlsplit(self.path).path
+            target = urlsplit(self.path)
+            path = target.path
             kind = "application/json"
             if static and (path == "/" or path.startswith("/assets/") or path == "/favicon.svg"):
                 asset = (static / ("index.html" if path == "/" else path[1:])).resolve()
@@ -40,7 +53,7 @@ def serve(root, mode, host, port, static=None):
                 status, body = 200, asset.read_bytes()
                 kind = mimetypes.guess_type(asset)[0] or "application/octet-stream"
             else:
-                status, body = response(path, root, datetime.now(timezone.utc), mode)
+                status, body = response(path, root, datetime.now(timezone.utc), mode, target.query)
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))

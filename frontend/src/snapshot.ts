@@ -1,5 +1,5 @@
 export const names = [
-  'rate10','spread','vix','ratio','pc','skew','vvix','vrp','ivr','hy','tips','move','breadth','gex','flip'
+  'rate10','spread','vix','vix3m','ratio','pc','skew','vvix','hv20','vrp','ivr','hy','tips','move','breadth','gex','flip'
 ] as const;
 export type Name = (typeof names)[number];
 export interface Crossing { price:number; direction:'neg_to_pos'|'pos_to_neg' }
@@ -21,7 +21,7 @@ export interface Study {
 
 export interface Reading {
   value:number|null;
-  status:'fresh'|'stale'|'unavailable';
+  status:'fresh'|'reference'|'stale'|'unavailable';
   source:string;
   observed_at:string|null;
   regime:string|null;
@@ -137,7 +137,9 @@ function reading(input:unknown, allowEstimate=false, allowAnalysis=false):Readin
   const value=finite(m.value);
   const quality=allowEstimate && m.quality==='estimated' ? 'estimated' : undefined;
   const fetchedAt=quality ? time(m.fetched_at) : null;
-  const shown=(observed_at || (quality && fetchedAt)) && value!==null && (m.status==='fresh'||m.status==='stale');
+  const status=m.status==='fresh'||m.status==='stale'||(quality && m.status==='reference')
+    ? m.status : 'unavailable';
+  const shown=(observed_at || (quality && fetchedAt)) && value!==null && status!=='unavailable';
   const unknown=m.quote_time_unknown===true || (!!quality && !observed_at);
   const guarded=m.coverage_limited===true || unknown;
   const modelRegime=shown && m.status==='fresh' && quality && unknown && m.coverage_limited===false
@@ -162,7 +164,7 @@ function reading(input:unknown, allowEstimate=false, allowAnalysis=false):Readin
     coverageLimited:m.coverage_limited===true, quoteTimeUnknown:m.quote_time_unknown===true || (!!quality && !observed_at),
     oiEmptyExpiries:Array.isArray(m.oi_empty_expiries) ? m.oi_empty_expiries.filter((v):v is string=>!!time(v)) : [],
     atmByExpiry, crossings, sourceAsOf:time(m.source_asof), modelRegime,
-    value:shown ? value : null, status:shown ? (m.status==='fresh'?'fresh':'stale'):'unavailable',
+    value:shown ? value : null, status:shown ? status:'unavailable',
     regime:shown && m.status==='fresh' && !guarded ? text(m.regime) : null, reason:text(m.reason),
     change:shown ? finite(m.change) : null,
     spot:shown ? finite(m.spot) : null, included:shown ? count(m.included) : 0, rateAsOf:time(m.rate_asof),
@@ -209,4 +211,37 @@ export async function load(signal:AbortSignal) {
   const response=await fetch(base+'/api/v1/macro',{signal,cache:'no-store'});
   if (!response.ok) throw new Error('Cannot read radar snapshot');
   return parseSnapshot(await response.json());
+}
+
+export interface HistoryRow {
+  session:string;
+  value:number;
+  source:string;
+  quality:'close'|'estimated'|'estimated_limited';
+}
+
+export interface History {
+  sessions:string[];
+  rows:HistoryRow[];
+}
+
+export async function loadHistory(name:Name, days:30|90|365, signal:AbortSignal):Promise<History> {
+  const query=new URLSearchParams({metric:name,days:String(days)});
+  const response=await fetch(base+'/api/v1/history?'+query,{signal,cache:'no-store'});
+  if (!response.ok) throw new Error('Cannot read metric history');
+  const data=obj(await response.json());
+  const session=(v:unknown):v is string => typeof v==='string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+  if (data.metric!==name || !Array.isArray(data.rows) || !Array.isArray(data.sessions) ||
+      !data.sessions.every(session)) throw new Error('Unexpected history response');
+  const sessions=new Set<string>(data.sessions);
+  const rows:HistoryRow[]=data.rows.map(item=>{
+    const row=obj(item);
+    const value=finite(row.value), source=text(row.source), quality=row.quality;
+    if (!session(row.session) || !sessions.has(row.session) || value===null || !source ||
+        (quality!=='close' && quality!=='estimated' && quality!=='estimated_limited')) {
+      throw new Error('Invalid history row');
+    }
+    return {session:row.session,value,source,quality};
+  });
+  return {sessions:[...sessions],rows};
 }

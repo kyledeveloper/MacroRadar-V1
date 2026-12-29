@@ -194,6 +194,28 @@ class EquityTests(unittest.TestCase):
         self.assertEqual(state['max_days'], 0)
         self.assertEqual(state['breadth'], 100)
 
+    @patch.dict(os.environ, {'APCA_API_KEY_ID':'example', 'APCA_API_SECRET_KEY':'fixture'})
+    def test_individual_timeout_retries_only_missing_work(self):
+        from radar.collector import pool_due
+
+        def outage(url, headers=None):
+            if '/options/snapshots/' in url:
+                raise TimeoutError()
+            return self.response(url, headers)
+
+        with patch('radar.data.http.get', side_effect=outage), patch('time.sleep'):
+            collect(self.db, NOW, RATES, ['AAPL'])
+        state = summary(self.db, NOW, ['AAPL'])
+        self.assertEqual((state['breadth_count'], state['max_days']), (1, 0))
+        self.assertFalse(pool_due(state, NOW + timedelta(minutes=30)))
+        self.assertTrue(pool_due(state, NOW + timedelta(hours=2)))
+        with patch('radar.data.http.get', side_effect=self.response) as resumed, patch('time.sleep'):
+            collect(self.db, NOW + timedelta(hours=2), RATES, ['AAPL'])
+        self.assertFalse(any('adjustment=split' in call.args[0] for call in resumed.call_args_list))
+        state = summary(self.db, NOW + timedelta(hours=2), ['AAPL'])
+        self.assertEqual(state['max_days'], 1)
+        self.assertIsNone(state['collection_reason'])
+
 
     def test_public_window_is_ascending_at_adapter_and_latest_first_in_breadth(self):
         prices = list(range(1, 51))

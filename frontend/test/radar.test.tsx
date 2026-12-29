@@ -6,7 +6,7 @@ import {expect, test, vi} from 'vitest';
 import {App, Dashboard} from '../src/App';
 import {parseSnapshot} from '../src/snapshot';
 import {packs} from '../src/i18n';
-import {knownRegimes, regimeHealth} from '../src/health';
+import {bands, bandHealth} from '../src/health';
 
 const today = '2026-09-11';
 const metric = {status:'fresh', value:0, source:'Example', observed_at:today, reason:null};
@@ -26,12 +26,20 @@ test('every locale has all descriptions, statuses, and dashboard labels',()=>{
   }
 });
 
-test('every directional regime maps to one of the three health levels',()=>{
-  const regimes=Object.keys(packs['en-US']).filter(key=>/^[A-Z_]+$/.test(key)).sort();
-  expect([...knownRegimes].sort()).toEqual(regimes);
-  expect(new Set(knownRegimes.map(regimeHealth))).toEqual(new Set(['good','caution','risk']));
-  expect(regimeHealth(null)).toBeNull();
-  expect(regimeHealth('UNKNOWN_REGIME')).toBeNull();
+test('health ranges apply metric-specific boundaries and respect data quality',()=>{
+  const health=(name:Parameters<typeof bandHealth>[0],value:number,regime?:string)=>
+    bandHealth(name,parseSnapshot({...sample,metrics:{...sample.metrics,[name]:{...metric,value,regime}}}).metrics[name]);
+  expect(Object.keys(bands)).toHaveLength(15);
+  expect(health('spread',-0.01)).toBe('risk');
+  expect(health('spread',0)).toBe('caution');
+  expect(health('spread',25)).toBe('good');
+  expect(health('pc',0.80)).toBe('good');
+  expect(health('pc',1.02)).toBe('caution');
+  expect(health('pc',1.20)).toBe('risk');
+  expect(health('ratio',0.99,'BACKWARDATION')).toBe('risk');
+  expect(health('ratio',0.94,'CONTANGO')).toBe('good');
+  expect(health('rate10',4.25)).toBeNull();
+  expect(bandHealth('vix',parseSnapshot(sample).metrics.vix)).toBeNull();
 });
 
 test('fresh regime badges show health colours while non-directional status stays neutral',()=>{
@@ -50,10 +58,10 @@ test('fresh regime badges show health colours while non-directional status stays
   expect(tag('hy').getAttribute('data-health')).toBe('risk');
   expect(tag('hy').classList.contains('health-risk')).toBe(true);
   expect(tag('hy').getAttribute('aria-label')).toContain('Health: Risk');
-  expect(tag('vix').hasAttribute('data-health')).toBe(false);
+  expect(tag('vix').getAttribute('data-health')).toBe('caution');
   expect(tag('vix').classList.contains('fresh')).toBe(true);
   expect(node.querySelector('.healthLegend')!.textContent).toContain('Healthy');
-  expect(node.querySelector('.healthLegend')!.textContent).toContain('Neutral');
+  expect(node.querySelector('.healthLegend')!.textContent).toContain('Caution');
   expect(node.querySelector('.healthLegend')!.textContent).toContain('Risk');
 });
 
@@ -73,7 +81,7 @@ test('a valid zero is distinct from absent, undated, stale, and fallback data',(
   expect(node.textContent).toContain('89 / 90');
   expect(node.textContent).toContain('307 / 500');
   expect(node.textContent).toContain('480 / 500');
-  expect(node.querySelectorAll('[data-metric]')).toHaveLength(15);
+  expect(node.querySelectorAll('[data-metric]')).toHaveLength(17);
 });
 
 test('surface evidence for SPY and the index without hiding small nonzero estimates',()=>{
@@ -158,6 +166,21 @@ test('an estimate requires a retrieval time and stale estimates remain labeled',
   expect(gex).toContain('Stale');
   expect(gex).toContain('Estimate');
   expect(gex).not.toContain('Positive gamma');
+});
+
+test('SPY reference estimates are visible and counted separately from stale readings',()=>{
+  const reference={...estimated,status:'reference',source_asof:'2026-10-09',
+    model_regime:'POSITIVE_GAMMA',reason:'nasdaq_reference'};
+  const parsed=parseSnapshot({...sample,metrics:{gex:reference,flip:{...reference,value:600.5}}});
+  const el=document.createElement('div');
+  el.innerHTML=renderToStaticMarkup(<Dashboard snapshot={parsed} lang="zh-CN"/>);
+  for(const key of ['gex','flip']){
+    expect(parsed.metrics[key as 'gex'|'flip'].modelRegime).toBeNull();
+    expect(el.querySelector(`[data-metric=${key}] .tag`)!.textContent).toBe('参考估算');
+  }
+  expect(el.textContent).toContain('2026-10-09');
+  expect(el.textContent).toContain('参考估算 2');
+  expect(el.textContent).toContain('已过期 0');
 });
 
 test('estimate details separate retrieval and unknown observation times',async()=>{
@@ -302,7 +325,7 @@ test('GEX detail alone displays localized hypothetical diagnostics before ATM ev
   }finally{await act(async()=>root.unmount());}
 });
 
-test('collector health separates estimates, stale and missing values across all 15 cards',()=>{
+test('collector health separates estimates, stale and missing values across all 17 cards',()=>{
   const collector={status:'waiting',last_completed_at:today,overdue:true};
   const summary=(mode:string,state?:unknown)=>{
     const el=document.createElement('div');
@@ -312,7 +335,7 @@ test('collector health separates estimates, stale and missing values across all 
     return el.querySelector('.collection')?.textContent;
   };
   const live=summary('live',collector);
-  for(const label of ['Collector waiting',today,'Overdue','Current 2','Estimate 1','Stale 1','Unavailable 12','Check observation times']){
+  for(const label of ['Collector waiting',today,'Overdue','Current 2','Estimate 1','Stale 1','Unavailable 14','Check observation times']){
     expect(live).toContain(label);
   }
   expect(summary('live')).toContain('Collector status unknown');

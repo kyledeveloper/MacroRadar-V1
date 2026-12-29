@@ -64,7 +64,7 @@ elif command != 'enable':
         self.executable("tailscale", "#!/bin/sh\necho 100.79.185.58\n")
         # Only the simulated tailnet bind is bypassed. No real services are launched.
         self.executable("python-wrapper", f"""#!/bin/bash
-if [[ $# == 3 && $1 == - && $2 == 100.79.185.58 ]]; then
+if [[ $# == 4 && $1 == - && $2 == 100.79.185.58 ]]; then
     cat >/dev/null
     exit 0
 fi
@@ -140,6 +140,30 @@ exec "{sys.executable}" "$@"
         result = self.run_script("--collector-only", success=False)
         self.assertIn("unrecognized LaunchAgent", result.stderr)
         self.assertTrue((self.state / label).exists())
+
+    def test_occupied_new_port_preserves_loaded_jobs(self):
+        self.run_script()
+        before = {path.name: path.read_bytes() for path in self.plists.iterdir()}
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            sock.listen()
+            self.env["RADAR_PORT"] = str(sock.getsockname()[1])
+            result = self.run_script(success=False)
+        self.assertIn("is unavailable", result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.plists.iterdir()}, before)
+        for name in before:
+            self.assertTrue((self.state / Path(name).stem).exists())
+
+    def test_failed_readiness_restores_all_replaced_jobs(self):
+        self.run_script()
+        before = {path.name: path.read_bytes() for path in self.plists.iterdir()}
+        self.env["RADAR_DATA"] = str(self.root / "replacement")
+        self.executable("curl", '#!/bin/sh\ncase "$*" in *127.0.0.1*) exit 1;; esac\nexit 0\n')
+        result = self.run_script(success=False)
+        self.assertIn("did not become healthy", result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.plists.iterdir()}, before)
+        for name in before:
+            self.assertTrue((self.state / Path(name).stem).exists())
 
 
 if __name__ == "__main__":

@@ -8,10 +8,10 @@ from .core.market_sessions import (
 )
 from .macro import cboe, extreme_fear, markets
 from .demo import example
+from .data.history import KEYS
 from .data.store import collector_status, publish, read
 from .equities.reference import SERIES
 
-KEYS = "rate10 spread vix vix3m ratio pc skew vvix hv20 vrp ivr hy tips move breadth gex flip".split()
 EMPTY_POOL = dict(name="S&P 500", total=0, eligible=0, breadth_count=0, max_days=0,
                   required_days=90, session=None)
 
@@ -38,10 +38,32 @@ def _recent_cash_session(sampled, now):
             and time(9, 30) <= local_sample.time() <= local_now.time() < session_close(day, "cash_regular"))
 
 
+def _spy_session_reference(m, now, fetched, underlying, table_stamp):
+    if (m.get("status") not in {"fresh", "unavailable"} or m.get("quote_time_unknown") is not True
+            or m.get("source_date_conflict") is not False or fetched is None or fetched > now):
+        return False
+    local = to_ny_time(now)
+    day = local.date()
+    regular = is_nyse_trading_day(day) and time(9, 30) <= local.time() < session_close(day, "cash_regular")
+    session = day.isoformat() if regular else latest_completed_session_date(now, publication_buffer_minutes=0)
+    if m.get("source_asof") != session or to_ny_time(fetched).date().isoformat() < session:
+        return False
+    for field, stamp in (("underlying_timestamp", underlying), ("table_timestamp", table_stamp)):
+        if m.get(field) is not None and (
+            stamp is None or stamp > fetched or to_ny_time(stamp).date().isoformat() != session
+        ):
+            return False
+    if underlying is None:
+        return True
+    trade = to_ny_time(underlying)
+    return not regular and time(9, 30) <= trade.time() <= session_close(trade.date(), "cash_regular")
+
+
 def _current_spy(m, now):
     estimated = m.get("quality") == "estimated"
     stamp = _aware_timestamp(m.get("fetched_at") if estimated else m.get("observed_at"))
     valid = _recent_cash_session(stamp, now)
+    reference = False
     if estimated:
         underlying = _aware_timestamp(m.get("underlying_timestamp"))
         table_stamp = _aware_timestamp(m.get("table_timestamp"))
@@ -51,11 +73,19 @@ def _current_spy(m, now):
                  and _recent_cash_session(underlying, now) and underlying <= stamp
                  and (m.get("table_timestamp") is None
                       or (_recent_cash_session(table_stamp, now) and table_stamp <= stamp)))
+        reference = not valid and _spy_session_reference(m, now, stamp, underlying, table_stamp)
         m = dict(m, quote_time_unknown=True)
     if m.get("quote_time_unknown") and "regime" in m:
         m = dict(m, regime="UNAVAILABLE")
     search = m.get("search_status") is not None or m.get("reason") == "no_crossing"
     if m.get("value") is None and not search:
+        return m
+    if reference:
+        m = dict(m, regime="UNAVAILABLE")
+        if m.get("value") is not None:
+            m.update(status="reference", reason="nasdaq_reference")
+        m.pop("model_regime", None)
+        m.pop("crossings", None)
         return m
     if not valid or m.get("status") == "stale":
         reason = m.get("reason") if m.get("status") == "stale" else "stale"

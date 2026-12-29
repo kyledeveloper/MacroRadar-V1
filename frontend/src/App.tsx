@@ -2,16 +2,17 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import {Activity, ArrowUpRight, ChevronDown, CircleAlert, Clock3, Globe2, Landmark,
   Layers3, Radar, RefreshCw, ScanLine, X} from 'lucide-react';
 import {packs, message, type Language} from './i18n';
-import {regimeHealth, type Health} from './health';
+import {bandHealth, type Health} from './health';
+import {HealthReference, MetricHistory} from './MetricReference';
 import {load, type Name, type Reading, type Snapshot} from './snapshot';
 
 const sections = [
-  ['vol',Activity,['vix','ratio','pc','skew','vvix']],
+  ['vol',Activity,['vix','vix3m','ratio','pc','skew','vvix']],
   ['credit',Landmark,['rate10','spread','tips','hy','move']],
-  ['equities',Layers3,['ivr','breadth','vrp']],
+  ['equities',Layers3,['ivr','breadth','hv20','vrp']],
 ] as const;
 const tickers:Record<Name,string>={
-  vix:'VIX', ratio:'VIX / VIX3M', pc:'P/C · 10D', skew:'SKEW', vvix:'VVIX',
+  vix:'VIX', vix3m:'VIX3M', hv20:'SPY · HV20', ratio:'VIX / VIX3M', pc:'P/C · 10D', skew:'SKEW', vvix:'VVIX',
   rate10:'UST 10Y', spread:'10Y − 2Y',tips:'TIPS 10Y',hy:'HY OAS',move:'MOVE',
   ivr:'IVR · 30D',breadth:'> 50 DMA',vrp:'VIX − HV20',gex:'SPY · GEX',flip:'SPY · FLIP',
 };
@@ -25,29 +26,29 @@ function dateLabel(raw:string|null,lang:Language){
     hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZoneName:'short'});
 }
 
-function formatted(key:Name,value:number|null,lang:Language){
+function formatted(key:Name,value:number|null,lang:Language,compact=false){
   if (value===null) return '—';
   const sign=(key==='gex'||key==='vrp'||key==='spread') && value>0?'+':'';
   const digits=key==='gex'?4:key==='rate10'||key==='tips'||key==='ratio'?3:2;
-  const num=Math.abs(value).toLocaleString(lang,{minimumFractionDigits:2, maximumFractionDigits:digits});
-  const unit=['rate10','tips','ivr','breadth'].includes(key)?'%':
+  const num=Math.abs(value).toLocaleString(lang,{minimumFractionDigits:compact?0:2, maximumFractionDigits:digits});
+  const unit=['rate10','tips','ivr','breadth','hv20'].includes(key)?'%':
     key==='hy'||key==='spread'?' bp':key==='vrp'?' '+packs[lang].pts:key==='gex'?'B':'';
   return (value<0?'−':sign)+(key==='gex'||key==='flip'?'$':'')+num+unit;
 }
 
-function Tag({reading,lang}:{reading:Reading,lang:Language}){
+function Tag({name,reading,lang}:{name:Name,reading:Reading,lang:Language}){
   const t=packs[lang];
   const uncertain=reading.coverageLimited || (reading.quoteTimeUnknown && !reading.regime);
   const model=reading.modelRegime ? message(lang,reading.modelRegime) : null;
+  const health=bandHealth(name,reading);
   const label=(model ? t.modelEstimate+' · '+model : null)
-    || (reading.status==='fresh' && !uncertain ? message(lang,reading.regime) : null)
+    || (reading.status==='fresh' && !uncertain ? message(lang,name==='spread' && health==='caution' ? 'curveFlat' : reading.regime) : null)
+    || (health ? t[healthKeys[health]] : null)
     || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? t.estimated : t[reading.status]);
-  const estimate=!model && reading.quality==='estimated' && label!==t.estimated ? ' · '+t.estimated : '';
+  const estimate=!model && reading.quality==='estimated' && label!==t.estimated && reading.status!=='reference'
+    ? ' · '+t.estimated : '';
   const style=reading.status==='fresh' && (reading.quality==='estimated' || uncertain || reading.quoteTimeUnknown)
     ? 'estimated' : reading.status;
-  // Health colours only describe a verified directional reading; stale, estimated
-  // and otherwise uncertain values keep their status colour.
-  const health=style==='fresh' ? regimeHealth(reading.regime) : null;
   const healthText=health ? t.healthTitle+': '+t[healthKeys[health]] : '';
   return <span className={'tag '+style+(health?' health-'+health:'')} data-health={health??undefined}
     aria-label={health ? label+estimate+' · '+healthText : undefined}
@@ -63,7 +64,7 @@ function GammaEvidence({reading:m,lang,detail=false}:{reading:Reading,lang:Langu
     {m.coverageLimited && <div>{t.limitedCoverage}</div>}
     {m.quoteTimeUnknown && <div>{t.unknownQuoteTime}</div>}
     {!!m.oiEmptyExpiries?.length && <div>{t.emptyExpiries} {m.oiEmptyExpiries.join(', ')}</div>}
-    {detail && m.sourceAsOf && <div>{t.underlyingDate} {dateLabel(m.sourceAsOf,lang)}</div>}
+    {(detail || m.status==='reference') && m.sourceAsOf && <div>{t.underlyingDate} {dateLabel(m.sourceAsOf,lang)}</div>}
     {detail && !!m.atmByExpiry?.length && <div>
       <h3>{t.atmByExpiry}</h3>
       {m.atmByExpiry.map(e=><div key={e.expiry}>{e.expiry} · {counts(e.usable)} / {counts(e.known)} / {counts(e.total)}</div>)}
@@ -196,8 +197,10 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
         <button aria-label={t.close} onClick={()=>ref.current?.close()}><X size={19}/></button>
       </div>
       <h2 id="detail-title">{t[name]}</h2>
-      <div className="detailValue"><strong>{formatted(name,m.value,lang)}</strong><Tag lang={lang} reading={m}/></div>
+      <div className="detailValue"><strong>{formatted(name,m.value,lang)}</strong><Tag name={name} lang={lang} reading={m}/></div>
       <p>{t[(name+'Help') as `${Name}Help`]}</p>
+      <MetricHistory name={name} lang={lang} format={formatted} mode={snapshot.mode}/>
+      <HealthReference name={name} lang={lang} format={formatted}/>
       {name==='gex' && <GexDiagnostics reading={m} lang={lang}/>}
       {name==='gex' && <GexResearch snapshot={snapshot} lang={lang}/>}
       {(name==='gex'||name==='flip') && <div className="gammaEvidence"><GammaEvidence reading={m} lang={lang} detail/></div>}
@@ -227,7 +230,7 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
 
 function Collection({snapshot,lang}:Props){
   const t=packs[lang], c=snapshot.collector;
-  const counts={fresh:0,stale:0,unavailable:0};
+  const counts={fresh:0,reference:0,stale:0,unavailable:0};
   let estimates=0;
   for(const m of Object.values(snapshot.metrics)){
     counts[m.status]++;
@@ -240,6 +243,7 @@ function Collection({snapshot,lang}:Props){
       {c.overdue && <strong className="caution">{t.overdue}</strong>}
     </> : <strong>{t[snapshot.mode]}</strong>}
     <span>{t.fresh} {counts.fresh}{estimates>0 && ` (${t.includesEstimate} ${estimates})`}</span>
+    {counts.reference>0 && <span>{t.reference} {counts.reference}</span>}
     <span>{t.stale} {counts.stale}</span>
     <span>{t.unavailable} {counts.unavailable}</span>
     {counts.stale>0 && <strong className="caution">{t.staleWarning}</strong>}
@@ -257,11 +261,11 @@ export function Dashboard({snapshot,lang}:Props){
         <button className="net" data-metric="gex" onClick={()=>select('gex')}>
           <span>{t.gex} <ArrowUpRight size={16}/></span>
           <strong>{formatted('gex',gex.value,lang)}</strong>
-          <Tag reading={gex} lang={lang}/>
+          <Tag name="gex" reading={gex} lang={lang}/>
         </button>
         <button className="flip" data-metric="flip" onClick={()=>select('flip')}>
           {t.flip} <strong>{formatted('flip',flip.value,lang)}</strong>
-          {(flip.status!=='fresh'||flip.quality==='estimated') && <Tag reading={flip} lang={lang}/>}<ArrowUpRight size={14}/>
+          {(flip.status!=='fresh'||flip.quality==='estimated') && <Tag name="flip" reading={flip} lang={lang}/>}<ArrowUpRight size={14}/>
         </button>
         <div className="gammaNote">
           {gex.spot!==null && gex.included>0 &&
@@ -287,7 +291,7 @@ export function Dashboard({snapshot,lang}:Props){
           return <button key={key} className="row" data-metric={key} onClick={()=>select(key)}>
             <span className="identity">{t[key]}<b>{tickers[key]}</b></span>
             <span className="figure"><strong>{formatted(key,m.value,lang)}</strong>
-              <Tag reading={m} lang={lang}/></span>
+              <Tag name={key} reading={m} lang={lang}/></span>
             <ArrowUpRight className="arrow" size={15}/>
           </button>;
         })}

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from radar.macro import collect
+from radar.core.rates import RateCurve
+from radar.macro import FeedSchedule, collect
 
 
 NOW = datetime(2026, 10, 9, 20, 15, tzinfo=timezone.utc)
@@ -48,6 +49,10 @@ class Feeds:
         if "fredgraph" in url:
             return b"observation_date,BAMLH0A0HYM2\n2026-10-08,3.91\n2026-10-09,.\n"
         if "daily_prices" in url:
+            if "SKEW" in url:
+                return b"DATE,CLOSE\n10/08/2026,138\n10/09/2026,139"
+            if "VVIX" in url:
+                return b"DATE,CLOSE\n10/08/2026,110\n10/09/2026,111"
             return b"DATE,OPEN,HIGH,LOW,CLOSE\n10/08/2026,23,25,21,22\n10/09/2026,21,22,19,20"
         if "delayed_quotes" in url:
             symbol = url.split("_")[-1].split(".")[0]
@@ -94,7 +99,7 @@ class MacroFeeds(unittest.TestCase):
         self.assertEqual(curve.asof, DATES[-1])
         expected = {"rate10": 4.03, "spread": -17, "tips": 1.84, "hy": 391, "vix": 21, "ratio": 1.05,
                     "pc": 1.03, "vvix": 111, "skew": 139, "move": 93.2,
-                    "vrp": round(21 - math.sqrt(252 * 20 / 19), 2)}
+                    "vrp": round(20 - math.sqrt(252 * 20 / 19), 2)}
         for key, value in expected.items():
             with self.subTest(key=key):
                 self.assertEqual(m[key]["status"], "fresh")
@@ -140,6 +145,30 @@ class MacroFeeds(unittest.TestCase):
         _, later = collect(NOW + timedelta(days=6), self.directory)
         for key in ("rate10", "spread", "vix", "move", "tips", "hy", "pc"):
             self.assertNotEqual(later[key]["status"], "fresh", key)
+
+    def test_scheduled_vrp_pairs_closes_and_survives_intraday_quotes_and_restart(self):
+        schedule = FeedSchedule()
+        schedule.curve = RateCurve({2: .03, 10: .04}, asof=DATES[-1])
+        at_close = NOW + timedelta(minutes=30)
+        _, close = collect(at_close, self.directory, schedule=schedule)
+        self.assertEqual(close["vrp"]["observed_at"], DATES[-1])
+        self.assertTrue(close["vrp"]["eod"])
+
+        schedule = FeedSchedule()
+        schedule.curve = RateCurve({2: .03, 10: .04}, asof=DATES[-1])
+        monday = datetime.fromisoformat("2026-10-12T10:00:00-04:00")
+        for symbol in self.feed.prices:
+            self.feed.quote_dates[symbol] = monday.isoformat()
+        self.feed.calls.clear()
+        _, quotes = collect(monday, self.directory, schedule=schedule, previous=close)
+        self.assertEqual(quotes["vix"]["source"], "Cboe delayed quote")
+        self.assertNotIn("vrp", quotes)
+        self.feed.missing.add("delayed_quotes")
+        _, fallback = collect(monday + timedelta(minutes=15), self.directory, schedule=schedule,
+                              previous=close | quotes)
+        self.assertEqual(fallback["vix"]["source"], "Cboe daily close")
+        self.assertNotIn("vrp", fallback)
+        self.assertFalse(any("daily_prices" in url for url in self.feed.calls))
 
     def test_reuses_only_verified_reports_and_preserves_same_day_hysteresis(self):
         collect(NOW, self.directory)

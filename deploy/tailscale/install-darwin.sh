@@ -157,7 +157,39 @@ if [[ -e "$ENV_FILE" ]]; then
 fi
 mkdir -p "$PLIST_DIR" "$LOG"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/macroradar.XXXXXX")"
-trap 'rm -rf -- "$TMP"' EXIT
+changed=()
+rollback() {
+    local result=$? label path index failed=0
+    trap - EXIT
+    if (( result != 0 )); then
+        for ((index=${#changed[@]}-1; index>=0; index--)); do
+            label="${changed[index]}"
+            path="$PLIST_DIR/$label.plist"
+            if launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then
+                launchctl bootout "$DOMAIN/$label" || { printf 'Rollback could not stop %s\n' "$label" >&2; failed=1; }
+            fi
+            if [[ -f "$TMP/$label.previous" ]]; then
+                cp -p "$TMP/$label.previous" "$path" || { printf 'Rollback could not restore %s\n' "$path" >&2; failed=1; continue; }
+            else
+                rm -f -- "$path"
+            fi
+            if [[ -f "$TMP/$label.loaded" ]]; then
+                launchctl bootstrap "$DOMAIN" "$path" || { printf 'Rollback could not reload %s\n' "$label" >&2; failed=1; }
+            elif [[ -f "$TMP/$label.disabled" ]]; then
+                launchctl disable "$DOMAIN/$label" || { printf 'Rollback could not disable %s\n' "$label" >&2; failed=1; }
+            fi
+        done
+    fi
+    if (( failed )); then
+        printf 'LaunchAgent backups kept in %s\n' "$TMP" >&2
+    else
+        rm -rf -- "$TMP"
+    fi
+    exit "$result"
+}
+trap rollback EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 for role in $ROLES; do
     label="$(label_for "$role")"
@@ -195,25 +227,55 @@ with open(path, "wb") as stream:
 PY
 done
 
+check_endpoint() {
+    "$PYTHON" - "$1" "$PORT" "$2" <<'PYCHECK'
+import plistlib, socket, sys
+host, port, previous = sys.argv[1:]
+if previous:
+    with open(previous, "rb") as stream:
+        args = plistlib.load(stream)["ProgramArguments"]
+    if ("--host" in args and args[args.index("--host") + 1] == host
+            and "--port" in args and args[args.index("--port") + 1] == port):
+        sys.exit(0)
+with socket.socket() as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, int(port)))
+PYCHECK
+}
+
+# Check changed and new endpoints before stopping any existing service.
+disabled="$(launchctl print-disabled "$DOMAIN" 2>/dev/null || true)"
 for role in $ROLES; do
     label="$(label_for "$role")"
     path="$PLIST_DIR/$label.plist"
+    if [[ -f "$path" ]]; then
+        cp -p "$path" "$TMP/$label.previous"
+    fi
     if launchctl print "$DOMAIN/$label" >/dev/null 2>&1; then
+        touch "$TMP/$label.loaded"
+    fi
+    if [[ "$disabled" == *"\"$label\" => disabled"* || "$disabled" == *"\"$label\" => true"* ]]; then
+        touch "$TMP/$label.disabled"
+    fi
+    [[ "$role" != collector ]] || continue
+    host="127.0.0.1"
+    [[ "$role" != tailnet ]] || host="$TS_IP"
+    previous=""
+    [[ ! -f "$TMP/$label.loaded" ]] || previous="$TMP/$label.previous"
+    check_endpoint "$host" "$previous" || fail "$host:$PORT is unavailable"
+done
+
+for role in $ROLES; do
+    label="$(label_for "$role")"
+    path="$PLIST_DIR/$label.plist"
+    if [[ -f "$TMP/$label.loaded" ]]; then
         launchctl bootout "$DOMAIN/$label" || fail "cannot stop $label"
     fi
-    # Never stop an unrelated listener. Check the exact address before installing HTTP jobs.
+    changed+=("$label")
+    host="127.0.0.1"
+    [[ "$role" != tailnet ]] || host="$TS_IP"
     if [[ "$role" != collector ]]; then
-        host="127.0.0.1"
-        [[ "$role" != tailnet ]] || host="$TS_IP"
-        "$PYTHON" - "$host" "$PORT" <<'PY' || fail "$host:$PORT is unavailable; no other process was stopped"
-import socket, sys
-with socket.socket() as sock:
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.bind((sys.argv[1], int(sys.argv[2])))
-    except OSError:
-        sys.exit(1)
-PY
+        check_endpoint "$host" "" || fail "$host:$PORT is unavailable"
     fi
     chmod 644 "$TMP/$label.plist"
     mv -f -- "$TMP/$label.plist" "$path"

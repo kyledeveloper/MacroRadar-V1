@@ -273,12 +273,12 @@ def calculate(chain, rates, *, require_expiry_sides=False):
 
 def estimate(snapshot, rates):
     rows = [Row(**r) for r in snapshot.rows]
-    chain = Chain(rows,snapshot.spot,snapshot.fetched,"Nasdaq public delayed",None)
+    chain = Chain(rows,snapshot.spot,snapshot.valuation,"Nasdaq public delayed",None)
     result = calculate(chain, rates, require_expiry_sides=True)
     underlying_timestamp = snapshot.underlying_timestamp
     for item in result.values():
         item.update(quality="estimated",observed_at=None,fetched_at=snapshot.fetched.isoformat(),
-                    valuation_at=snapshot.fetched.isoformat(),open_interest_date=None,
+                    valuation_at=snapshot.valuation.isoformat(),open_interest_date=None,
                     source_asof=snapshot.source_asof,table_asof=snapshot.table_asof,
                     table_timestamp=snapshot.table_timestamp.isoformat() if snapshot.table_timestamp else None,
                     underlying_timestamp=underlying_timestamp.isoformat() if underlying_timestamp else None,
