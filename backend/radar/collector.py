@@ -11,7 +11,7 @@ from threading import Event, Thread
 import sqlite3
 from xml.etree.ElementTree import ParseError
 
-from . import backfill, equities, macro, recovery, monitor, quality
+from . import backfill, equities, macro, recovery, monitor, quality, reconcile
 from .application import dashboard, equity_update, missing
 from .core.market_sessions import NY_TZ, is_completed_baseline_fresh, latest_completed_session_date, is_nyse_trading_day, session_close, to_ny_time
 from .core.rates import RateCurve
@@ -197,6 +197,9 @@ def research_timing(now, attempt):
 def restore_curve(previous, now):
     asof = previous.get("rate_asof")
     tenors = previous.get("rate_tenors")
+    if any(previous.get("metrics", {}).get(key, {}).get("reason") == "quality_review"
+           for key in ("rate10", "spread")):
+        return RateCurve(asof="", is_fallback=True, is_frozen=True)
     if tenors and is_completed_baseline_fresh(asof, now):
         return RateCurve({float(key): value for key, value in tenors.items()}, asof=asof, is_frozen=True)
     return RateCurve(asof="", is_fallback=True, is_frozen=True)
@@ -313,6 +316,12 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
                             log.exception("History recovery failed; will retry")
                             recovery_due = now + timedelta(hours=1)
                         recovery_job = None
+                    if not once:
+                        promoted = reconcile.promote(db, now)
+                        if promoted:
+                            previous["metrics"].update(promoted)
+                            success = True
+                            log.info("Published recovered closes: %s", ", ".join(sorted(promoted)))
                     if recovery_worker is not None and recovery_job is None and now >= recovery_due:
                         log.info("Preparing history recovery in %s", root)
                         recovery_job = recovery_worker.submit(recovery.prepare, root, now, stop)
@@ -322,9 +331,15 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
                         macro.daily_window("pool", now) and pool_due(previous.get("pool", {}), now)
                     ))
                     success = refresh(db, root, now, symbols, include_pool=due, schedule=schedule,
-                                      previous=previous.get("metrics", {}), stop=stop)
+                                      previous=previous.get("metrics", {}), stop=stop) or success
                     if stop.is_set():
                         break
+                    if not once:
+                        checks = reconcile.recheck(db, datetime.now(timezone.utc))
+                        if checks:
+                            log.info("Delayed close verification: %s", checks)
+                            if checks.get("rate10") == "conflict" or checks.get("spread") == "conflict":
+                                schedule.curve = RateCurve(asof="", is_fallback=True, is_frozen=True)
                     log.info("Checked scheduled feeds in %s", root)
                     regular_due = datetime.now(timezone.utc) + timedelta(seconds=interval)
             if not once and local.date() != last_audit:

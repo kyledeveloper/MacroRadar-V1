@@ -67,7 +67,8 @@ def data_health(root, now, snapshot):
                 state = "waiting"
             else:
                 state = "ok"
-        details[key] = dict(state=state, expected=expected, source=item.get("source"), reason=reason)
+        details[key] = dict(state=state, expected=expected, source=item.get("source"), reason=reason,
+                            verification=item.get("verification"))
     counts = Counter(item["state"] for item in details.values())
     backup = read_state(root / "backup-check.json")
     sources = {}

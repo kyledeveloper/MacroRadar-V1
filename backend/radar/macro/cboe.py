@@ -178,6 +178,10 @@ def put_call(now, cache_dir):
     if len(verified) != 10:
         return missing(source, "incomplete_10_session_window")
     value = round(sum(row["value"] for row in verified.values()) / 10, 4)
+    return pc_reading(now, days[-1], value, total=verified[days[-1]]["value"])
+
+
+def pc_reading(now, day, value, *, total=None):
     regime = "EXTREME_FEAR" if value >= 1.20 else "FEAR" if value >= 1.02 else "NEUTRAL" if value >= .80 else "GREED"
-    return reading(now, source, days[-1], value, regime, require_latest=True, total=verified[days[-1]]["value"])
+    return reading(now, "Cboe daily volume", day, value, regime, require_latest=True, total=total)
 

@@ -233,7 +233,13 @@ def read_history(root, now, metric, days, *, demo=False):
                         """, (metric, start, end, metric not in WEEKLY_KEYS)).fetchall()
                 invalid = (_ineligible_legacy_spy_closes(db, now, start, end)
                            if spy_history and any(row[4] is None for row in stored) else set())
+                blocked = set()
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='quality_holds'").fetchone():
+                    from radar.quality import DEPENDENTS
+                    blocked = {day for key, day in db.execute(
+                        "SELECT metric,session FROM quality_holds WHERE reason='source_conflict' AND session BETWEEN ? AND ?",
+                        (start, end)) if key == metric or metric in DEPENDENTS.get(key, ())}
                 rows = [dict(session=day, value=value, source=source, quality=quality)
                         for day, value, source, quality, asof in stored
-                        if asof is not None or (day, source, quality) not in invalid]
+                        if day not in blocked and (asof is not None or (day, source, quality) not in invalid)]
     return dict(metric=metric, start=start, end=end, sessions=sessions, rows=rows)

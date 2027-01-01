@@ -51,10 +51,7 @@ class FeedSchedule:
             return False
         day = latest_completed_session_date(now)
         previous_day, previous_time = self.attempts.get(key, (None, None))
-        if previous_day == day and (
-            not is_nyse_trading_day(to_ny_time(now).date())
-            or now - previous_time < timedelta(hours=1)
-        ):
+        if previous_day == day and now - previous_time < timedelta(hours=1):
             return False
         self.attempts[key] = day, now
         return True
@@ -82,7 +79,11 @@ def daily_window(key, now):
     local = to_ny_time(now)
     today = local.date()
     if not is_nyse_trading_day(today):
-        return False
+        # Only public close feeds. Next-session releases, stocks and options
+        # retain their own evidence windows.
+        return (key in {"cboe", "pc", "move", "hv20", "rate10", "tips", "be10",
+                        "be5y5y", "rrp", "dxy", "wti", "gold", "copper"}
+                and time(8) <= local.time() < time(21))
     day = date.fromisoformat(latest_completed_session_date(now))
     if key == "igoas":
         if day < today:
@@ -109,7 +110,12 @@ def cboe_closes(now, cache_dir, schedule, previous):
     for symbol in symbols:
         old = previous.get(symbol.lower(), {})
         cached = closes.get(symbol, {})
-        if cached.get("observed_at") != session and old.get("observed_at") == session and (
+        if old.get("reason") == "quality_review":
+            if symbol in closes:
+                del closes[symbol]
+                changed = True
+            continue
+        if cached != old and old.get("observed_at") == session and (
             old.get("source") == "Cboe daily close" and old.get("status") == "fresh"
         ):
             closes[symbol] = old
