@@ -26,7 +26,13 @@ class InstallerTest(unittest.TestCase):
             directory.mkdir(parents=True)
         for name in ("install-darwin.sh", "uninstall-darwin.sh"):
             shutil.copy2(SOURCE / name, self.repo / "deploy/tailscale" / name)
-        (self.repo / "frontend/dist/index.html").touch()
+        self.frontend = self.repo / "frontend/dist"
+        (self.frontend / "assets").mkdir()
+        (self.frontend / "index.html").write_text(
+            '<script type="module" src="/assets/index.js"></script>'
+            '<link rel="stylesheet" href="./assets/index.css">')
+        (self.frontend / "assets/index.js").write_text("document.title = 'Radar';")
+        (self.frontend / "assets/index.css").write_text("body { margin: 0; }")
         self.script = self.repo / "deploy/tailscale/install-darwin.sh"
         self.plists = self.home / "Library/LaunchAgents"
         self.plists.mkdir(parents=True)
@@ -104,7 +110,8 @@ exec "{sys.executable}" "$@"
         for job in (collector, local, tail):
             self.assertEqual(job["EnvironmentVariables"]["RADAR_DATA"], data)
         self.assertEqual(collector["ProgramArguments"][-1], data)
-        self.assertIn("collect", collector["ProgramArguments"][2])
+        self.assertIn("collect --recover-history", collector["ProgramArguments"][2])
+        self.assertEqual(collector["ExitTimeOut"], 30)
         self.assertIn("127.0.0.1", local["ProgramArguments"])
         self.assertIn("100.79.185.58", tail["ProgramArguments"])
         result = subprocess.run([str(self.script.with_name("uninstall-darwin.sh"))],
@@ -154,16 +161,39 @@ exec "{sys.executable}" "$@"
         for name in before:
             self.assertTrue((self.state / Path(name).stem).exists())
 
+    def test_missing_frontend_entry_preserves_loaded_jobs(self):
+        self.run_script()
+        before = {path.name: path.read_bytes() for path in self.plists.iterdir()}
+        (self.frontend / "assets/index.js").unlink()
+
+        result = self.run_script(success=False)
+
+        self.assertIn("missing or invalid frontend asset: /assets/index.js", result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.plists.iterdir()}, before)
+        self.assertTrue(all((self.state / Path(name).stem).exists() for name in before))
+
     def test_failed_readiness_restores_all_replaced_jobs(self):
         self.run_script()
         before = {path.name: path.read_bytes() for path in self.plists.iterdir()}
         self.env["RADAR_DATA"] = str(self.root / "replacement")
-        self.executable("curl", '#!/bin/sh\ncase "$*" in *127.0.0.1*) exit 1;; esac\nexit 0\n')
+        self.executable("curl", '#!/bin/sh\ncase "$*" in *127.0.0.1*/api/v1/macro) exit 1;; esac\nexit 0\n')
         result = self.run_script(success=False)
         self.assertIn("did not become healthy", result.stderr)
         self.assertEqual({path.name: path.read_bytes() for path in self.plists.iterdir()}, before)
         for name in before:
             self.assertTrue((self.state / Path(name).stem).exists())
+
+
+    def test_missing_served_asset_rolls_back_despite_ready_html_and_api(self):
+        self.run_script()
+        before = {path.name: path.read_bytes() for path in self.plists.iterdir()}
+        self.executable("curl", '#!/bin/sh\ncase "$*" in */assets/index.js) exit 22;; esac\nexit 0\n')
+
+        result = self.run_script(success=False)
+
+        self.assertIn("did not become healthy", result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in self.plists.iterdir()}, before)
+        self.assertTrue(all((self.state / Path(name).stem).exists() for name in before))
 
 
 if __name__ == "__main__":

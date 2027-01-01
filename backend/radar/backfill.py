@@ -1,15 +1,17 @@
 """Rebuild EOD rows from dated feeds and archived same-session evidence."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 import json
 import logging
+import sqlite3
 from threading import BoundedSemaphore
 
 from . import equities
-from .core.market_sessions import NY_TZ, session_close, to_ny_time
+from .core.market_sessions import to_ny_time
 from .data import daily, history
 from .data.store import _read, writer
 from .macro import cboe, markets, release_calendar
+from .macro.catalog import MONTHLY_KEYS
 from .macro.observations import FEED_ERRORS, number, previous_sessions, read_state
 
 log = logging.getLogger(__name__)
@@ -55,20 +57,22 @@ def _put_call(root, sessions, fetch=_fetch):
             and all(d in values for d in dates[i - 9:i + 1])}
 
 
-def _limited_fetcher():
+def _limited_fetcher(stop=None):
     limits = {source: BoundedSemaphore(2) for source in ("cboe", "treasury", "fred", "yahoo")}
 
     def fetch(source, label, call, *args):
         with limits[source]:
+            if stop is not None and stop.is_set():
+                return {}
             return _fetch(label, call, *args)
 
     return fetch
 
 
-def _public(root, start, sessions, *, now):
+def _public(root, start, sessions, *, now, stop=None):
     series = {}
     years = sorted({int(day[:4]) for day in sessions})
-    fetch = _limited_fetcher()
+    fetch = _limited_fetcher(stop)
     with ThreadPoolExecutor(max_workers=8) as executor:
         indices = {symbol: executor.submit(fetch, "cboe", symbol, cboe.daily_rows, symbol)
                    for symbol in ("VIX", "VIX3M", "SKEW", "VVIX")}
@@ -122,7 +126,7 @@ def _public(root, start, sessions, *, now):
                                                          for day in sessions if day in vix and day in hv})
     rows = [(key, day, values[day], source, "close") for key, (source, values) in series.items()
             for day in sessions if day in values]
-    rows.extend(_macro_rows(start, sessions, fetch, now=now))
+    rows.extend(_macro_rows(start, sessions, fetch, now=now, calendar_root=root))
     return rows
 
 
@@ -139,7 +143,7 @@ _MONTHLY_SERIES = {
 }
 
 
-def _macro_rows(start, sessions, fetch, *, now):
+def _macro_rows(start, sessions, fetch, *, now, calendar_root=None):
     """Backfill V2 daily, weekly and monthly series from dated public sources."""
     rows = []
     wanted = set(sessions)
@@ -180,8 +184,9 @@ def _macro_rows(start, sessions, fetch, *, now):
             except FEED_ERRORS:
                 continue
     try:
-        calendar = release_calendar.load()
-    except ValueError:
+        calendar = (release_calendar.load_for(calendar_root) if calendar_root is not None
+                    else release_calendar.load())
+    except (ValueError, sqlite3.Error):
         return rows
     weekly = {
         "nfci": ("NFCI", -5, 5, 3, 1, "FRED NFCI"),
@@ -254,7 +259,7 @@ def _macro_rows(start, sessions, fetch, *, now):
                     continue
                 rows.append((key, release_day, value, source if key not in ("cape", "erp")
                              else ("Shiller PE10 (datasets/s-and-p-500)" if key == "cape"
-                                   else "Shiller PE10 / FRED DGS10"), "revised"))
+                                   else "Shiller PE10 / FRED DGS10"), "revised", period.isoformat()))
     return rows
 
 
@@ -262,28 +267,84 @@ def _archived(db, now, start, sessions, symbols):
     rows = []
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='spy_observations'").fetchone():
         for (evidence,) in db.execute("""SELECT evidence FROM spy_observations
-                WHERE spot_only=0 AND valuation_at>=? ORDER BY valuation_at""", (start,)):
+                WHERE spot_only=0 AND valuation_at>=? AND valuation_at<? ORDER BY valuation_at""",
+                (start, (date.fromisoformat(sessions[-1]) + timedelta(days=2)).isoformat())):
             rows.extend(history.publication_rows(now, {"gex": json.loads(evidence)}))
-    rows.extend(history.publication_rows(now, _read(db)["metrics"]))
+    rows.extend(row for row in history.publication_rows(now, _read(db)["metrics"])
+                if row[0] not in ("ivr", "breadth"))
+    name = "Custom" if symbols is not None else "S&P 500"
+    existing = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='metric_eod'").fetchone():
+        existing = {(metric, day): source for metric, day, source in db.execute(
+            "SELECT metric, session, source FROM metric_eod WHERE metric IN ('ivr','breadth') AND session BETWEEN ? AND ?",
+            (start, sessions[-1]))}
     for day in sessions:
-        session = date.fromisoformat(day)
-        asof = datetime.combine(session, session_close(session, "cash_regular"), NY_TZ) + timedelta(minutes=15)
-        pool = equities.summary(db, asof, symbols)
+        pool = equities.historical_summary(db, day, name)
+        if pool is None:
+            continue
         for key in ("ivr", "breadth"):
-            if pool[key] is not None:
+            if pool[key] is not None and existing.get((key, day), name) == name:
                 rows.append((key, day, pool[key], pool["name"], "close"))
-    return [row for row in rows if row[1] in sessions or FREQUENCY.get(row[0]) == "monthly"]
+    return [row for row in rows if row[1] in sessions or row[0] in MONTHLY_KEYS]
+
+
+def apply(root, db, now, start, sessions, public, symbols, *, v2_only=False, missing_only=False):
+    archived = [] if v2_only else _archived(db, now, start, sessions, symbols)
+    with release_calendar.publication_lock(root), db:
+        try:
+            active = release_calendar.load_for(root)
+        except (OSError, ValueError, sqlite3.Error):
+            active = None
+        dates = {key: history.monthly_dates(active, key, now) for key in MONTHLY_KEYS}
+        rows = [row for row in archived + public
+                if row[0] not in MONTHLY_KEYS
+                or (len(row) == 6 and dates[row[0]].get(row[5]) == row[1])]
+        # Keep the backfill's existing evidence precedence before ignoring stored conflicts.
+        if missing_only:
+            rows = _missing_candidates(db, rows, dates)
+        changed_before = db.total_changes
+        if not v2_only and not missing_only and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='equity_iv'").fetchone():
+            equities.reconcile_ivr(db, start=start, through=sessions[-1])
+        history.save(db, rows, missing_only=missing_only)
+        return dates, db.total_changes - changed_before
+
+
+def _missing_candidates(db, rows, dates):
+    candidates = {}
+    for row in rows:
+        key, day, _, _, quality, *reference = row
+        identity = (key, reference[0] if key in MONTHLY_KEYS else day)
+        previous = candidates.get(identity)
+        if (previous is None or quality == "close" and previous[4] != "close"
+                or quality == "release" and previous[4] == "revised"
+                or quality == "estimated" and previous[4] == "estimated_limited"):
+            candidates[identity] = row
+    # Legacy monthly rows live in metric_eod. Respect their release dates too.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='metric_eod'").fetchone():
+        for key, periods in dates.items():
+            for period, day in periods.items():
+                if ((key, period) in candidates and list(periods.values()).count(day) == 1
+                        and db.execute("SELECT 1 FROM metric_eod WHERE metric=? AND session=?",
+                                       (key, day)).fetchone()):
+                    candidates.pop((key, period))
+    return candidates.values()
 
 
 def run(root, now, days, symbols=None, *, v2_only=False):
     start, end, sessions = history.window(now, days)
-    public = (_macro_rows(start, sessions, _limited_fetcher(), now=now) if v2_only
+    public = (_macro_rows(start, sessions, _limited_fetcher(), now=now, calendar_root=root) if v2_only
               else _public(root, start, sessions, now=now))
-    with writer(root) as db, db:
-        archived = [] if v2_only else _archived(db, now, start, sessions, symbols)
-        history.save(db, archived + public)
-        counts = dict(db.execute("""SELECT metric, count(*) FROM metric_eod
-            WHERE session BETWEEN ? AND ?
-              AND (metric NOT IN ('nfci', 'claims', 'fedbal') OR quality IN ('release', 'revised'))
-            GROUP BY metric""", (start, to_ny_time(now).date().isoformat())))
+    with writer(root) as db:
+        dates, _ = apply(root, db, now, start, sessions, public, symbols, v2_only=v2_only)
+        with db:
+            today = to_ny_time(now).date().isoformat()
+            counts = dict(db.execute("""SELECT metric, count(*) FROM metric_eod
+                WHERE session BETWEEN ? AND ?
+                  AND (metric NOT IN ('nfci', 'claims', 'fedbal') OR quality IN ('release', 'revised'))
+                GROUP BY metric""", (start, today)))
+            for key in MONTHLY_KEYS:
+                counts.pop(key, None)
+                if count := len(history.monthly_rows(db, key, start, today, dates[key])):
+                    counts[key] = count
     return start, end, len(sessions), counts

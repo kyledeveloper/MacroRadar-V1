@@ -136,9 +136,69 @@ fi
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || fail "invalid RADAR_PORT"
 PORT="$((10#$PORT))"
 TS_IP=""
+STATIC_ASSETS=""
 if [[ "$MODE" == --all || "$MODE" == --recover ]]; then
     [[ -f "$STATIC/index.html" ]] || fail "missing frontend build: $STATIC/index.html"
+    STATIC_ASSETS=$("$PYTHON" - "$STATIC" <<'PYASSETS'
+from html.parser import HTMLParser
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+
+
+class BuildAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.scripts = set()
+        self.assets = set()
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "script":
+            url = attrs.get("src")
+            if url:
+                self.scripts.add(url)
+        elif tag == "link" and set((attrs.get("rel") or "").lower().split()) & {"stylesheet", "modulepreload"}:
+            url = attrs.get("href")
+        else:
+            return
+        if url:
+            self.assets.add(url)
+
+
+root = Path(sys.argv[1]).resolve()
+parser = BuildAssets()
+parser.feed((root / "index.html").read_text(encoding="utf-8"))
+local_scripts = set()
+paths = set()
+for url in sorted(parser.assets):
+    parsed = urlsplit(url)
+    if parsed.scheme or parsed.netloc:
+        continue
+    path = "/" + parsed.path.removeprefix("./").lstrip("/")
+    asset = (root / path[1:]).resolve()
+    if (not path.startswith("/assets/") or not asset.is_relative_to(root / "assets")
+            or not asset.is_file() or not asset.stat().st_size):
+        sys.exit(f"missing or invalid frontend asset: {path}")
+    paths.add(path)
+    if url in parser.scripts:
+        local_scripts.add(path)
+if not local_scripts:
+    sys.exit("missing frontend entry script in index.html")
+print("\n".join(sorted(paths)))
+PYASSETS
+    ) || fail "incomplete frontend build: $STATIC"
 fi
+
+check_http_site() {
+    local origin="$1" asset
+    curl -fsS --max-time 2 "$origin/api/v1/macro" >/dev/null 2>&1 || return 1
+    curl -fsS --max-time 2 "$origin/" >/dev/null 2>&1 || return 1
+    while IFS= read -r asset; do
+        curl -fsS --max-time 2 "$origin$asset" >/dev/null 2>&1 || return 1
+    done <<< "$STATIC_ASSETS"
+}
+
 if [[ "$MODE" == --all ]]; then
     command -v tailscale >/dev/null || fail "tailscale CLI not found; use --recover for local services"
     TS_IP="${RADAR_TS_IP:-$(tailscale ip -4 2>/dev/null | head -n 1 || true)}"
@@ -206,7 +266,7 @@ if [[ -e "$1" ]]; then
     source "$1"
     set +a
 fi
-exec "$2" -m radar --data "$3" collect
+exec "$2" -m radar --data "$3" collect --recover-history
 """
     args = ["/bin/bash", "-c", script, "macroradar-collector", env_file, python, data]
 else:
@@ -222,6 +282,8 @@ job = {
     "StandardOutPath": logs + "/" + role + ".out.log",
     "StandardErrorPath": logs + "/" + role + ".err.log",
 }
+if role == "collector":
+    job["ExitTimeOut"] = 30
 with open(path, "wb") as stream:
     plistlib.dump(job, stream)
 PY
@@ -284,7 +346,10 @@ for role in $ROLES; do
     if [[ "$role" != collector ]]; then
         ready=0
         for _ in {1..40}; do
-            if curl -fsS --max-time 1 "http://$host:$PORT/health" >/dev/null 2>&1; then ready=1; break; fi
+            if check_http_site "http://$host:$PORT"; then
+                ready=1
+                break
+            fi
             sleep 0.5
         done
         (( ready )) || fail "$label did not become healthy; inspect $LOG/$role.err.log"

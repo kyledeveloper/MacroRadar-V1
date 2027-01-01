@@ -4,9 +4,10 @@ import {createRoot} from 'react-dom/client';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {expect, test, vi} from 'vitest';
 import {App, Dashboard} from '../src/App';
-import {parseSnapshot} from '../src/snapshot';
+import {names, parseSnapshot} from '../src/snapshot';
 import {packs} from '../src/i18n';
 import {bands, bandHealth} from '../src/health';
+import {MetricHistory} from '../src/MetricReference';
 
 const today = '2026-09-11';
 const metric = {status:'fresh', value:0, source:'Example', observed_at:today, reason:null};
@@ -18,11 +19,67 @@ const sample = {
     breadth:{...metric,value:61.77}, ratio:{...metric,value:1.334,observed_at:null}}
 };
 
+test.each([
+  {name:'cpi' as const, days:365, labels:["Jan 2026","Mar 2026","May 2026"]},
+  {name:'claims' as const, days:90, labels:["Jan 14","Mar 12","May 14"]},
+])('$name history uses release-date ticks and skips unpublished dates when selecting',async({name,days,labels})=>{
+  const releases=['2026-01-14','2026-03-12','2026-05-14'];
+  const start=Date.parse('2026-01-01');
+  const sessions=Array.from({length:150},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10));
+  const rows=releases.map((session,i)=>({session,value:i+1,source:'fixture',quality:'release'})).reverse();
+  const fetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response(
+    JSON.stringify({metric:name,rows,sessions})));
+  const host=document.createElement('div');
+  document.body.append(host);
+  const root=createRoot(host);
+  try {
+    await act(async()=>root.render(<MetricHistory name={name} lang="en-US" mode="offline"
+      format={(_,value)=>String(value)}/>));
+    expect(fetch.mock.calls[0][0]).toContain('days='+days);
+    const ticks=Array.from(host.querySelectorAll('time'));
+    expect(ticks.map(tick=>tick.dateTime)).toEqual(releases);
+    expect(ticks.map(tick=>tick.textContent)).toEqual(labels);
+    expect(host.querySelector('.historyReading')?.textContent).toContain('2026-05-14');
+    expect(host.querySelector('input[type="range"]')?.getAttribute('max')).toBe('2');
+    expect(host.textContent).toContain('3 published observations');
+    const graph=host.querySelector('.historyGraph')!;
+    graph.getBoundingClientRect=()=>new DOMRect(0,0,480,154);
+    const middle=parseFloat(ticks[1].style.left)*4.8;
+    await act(async()=>graph.dispatchEvent(new MouseEvent('pointermove',{bubbles:true,clientX:middle})));
+    expect(host.querySelector('.historyReading')?.textContent).toContain('2026-03-12');
+  }finally{
+    await act(async()=>root.unmount());
+    host.remove();
+    fetch.mockRestore();
+  }
+});
+
 test('every locale has all descriptions, statuses, and dashboard labels',()=>{
   expect(Object.keys(packs)).toHaveLength(5);
   for (const pack of Object.values(packs)){
     expect(Object.keys(pack).sort()).toEqual(Object.keys(packs['en-US']).sort());
     expect(Object.values(pack).every(v=>v.trim())).toBe(true);
+  }
+});
+
+test('all metric details display a collection schedule even without a reading',async()=>{
+  Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.setAttribute('open','');}});
+  const host=document.createElement('div');
+  const root=createRoot(host);
+  const snapshot=parseSnapshot({...sample,metrics:{vix:{status:'unavailable',value:null}}});
+  const classifications={cpi:'月频',claims:'周频',vix:'盘中轮询 · 日终',breadth:'日频 · 收盘后',gex:'按来源更新'};
+  try {
+    await act(async()=>root.render(<Dashboard snapshot={snapshot} lang="zh-CN"/>));
+    for(const name of names){
+      await act(async()=>host.querySelector<HTMLButtonElement>('[data-metric="'+name+'"]')!.click());
+      const schedule=host.querySelector('dialog .detailSchedule');
+      expect(schedule?.querySelector('dt')?.textContent,name).toBe('抓取频率');
+      const description=schedule?.querySelector('dd')?.textContent;
+      expect(description,name).toBeTruthy();
+      if(name in classifications) expect(description,name).toBe(classifications[name as keyof typeof classifications]);
+    }
+  }finally{
+    await act(async()=>root.unmount());
   }
 });
 
@@ -82,6 +139,18 @@ test('a valid zero is distinct from absent, undated, stale, and fallback data',(
   expect(node.textContent).toContain('307 / 500');
   expect(node.textContent).toContain('480 / 500');
   expect(node.querySelectorAll('[data-metric]')).toHaveLength(40);
+});
+
+test('a fallback close is visible on the homepage with its historical label',()=>{
+  const snapshot=parseSnapshot({...sample,metrics:{...sample.metrics,
+    be10:{...metric,value:2.17,status:'stale',reason:'history_close'}}});
+  const node=document.createElement('div');
+  node.innerHTML=renderToStaticMarkup(<Dashboard snapshot={snapshot} lang="zh-CN"/>);
+  const row=node.querySelector('[data-metric="be10"]')!;
+  const tag=row.querySelector('.tag')!;
+  expect(row.textContent).toContain('2.17%');
+  expect(tag.textContent).toBe('历史收盘');
+  expect(tag.hasAttribute('data-health')).toBe(false);
 });
 
 test('surface evidence for SPY and the index without hiding small nonzero estimates',()=>{

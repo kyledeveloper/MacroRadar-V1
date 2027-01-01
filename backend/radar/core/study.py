@@ -5,6 +5,7 @@ from math import isfinite
 from statistics import median
 
 from radar.core.market_sessions import NY_TZ, is_nyse_early_close, is_nyse_trading_day, session_close
+from radar.core.rates import precedes_valuation
 
 _WINDOW_START = time(15, 30)
 _WINDOW_END = time(15, 45)
@@ -63,6 +64,8 @@ def _baseline_exclusion(record, published, day):
         return "outside_window"
     if not observed <= valuation <= published:
         return "timestamp_order"
+    if "rate_asof" in record and not precedes_valuation(record["rate_asof"], valuation):
+        return "invalid_rate_date"
     counts = record.get("counts", {})
     if (record.get("status") != "fresh" or record.get("coverage_limited") is not False
             or record.get("forward_fallback_expiries") or record.get("oi_empty_expiries")

@@ -32,9 +32,12 @@ def treasury_year(year, table):
     return entries
 
 
-def _treasury(now, table):
+def _treasury(now, table, *, prior_day=False):
     completed = latest_completed_session_date(now)
-    for year in dict.fromkeys([to_ny_time(now).year, int(completed[:4])]):
+    if prior_day:
+        completed = min(completed, (to_ny_time(now).date() - timedelta(days=1)).isoformat())
+    cutoff = date.fromisoformat(completed)
+    for year in dict.fromkeys((cutoff.year, (cutoff - timedelta(days=7)).year)):
         entries = treasury_year(year, table)
         eligible = [day for day in entries if day <= completed]
         if eligible:
@@ -47,8 +50,8 @@ def spread_regime(value):
     return "INVERTED" if value < 0 else "STEEP"
 
 
-def rates(now):
-    day, fields = _treasury(now, "daily_treasury_yield_curve")
+def rates(now, *, prior_day=False):
+    day, fields = _treasury(now, "daily_treasury_yield_curve", prior_day=prior_day)
     tenors = {years: number(fields[key], 0, 30) / 100 for key, years in _TENORS.items() if key in fields}
     if not {0.0833, .25, 2., 10.}.issubset(tenors):
         raise ValueError("incomplete_yield_curve")
@@ -219,7 +222,7 @@ def commodity(now, key):
 def _weekly(now, calendar, key, series, source, *, low, high, digits, scale=1.0, regime=None):
     if calendar is None:
         raise ValueError("release_calendar_missing")
-    if calendar.expired(now):
+    if calendar.expired(now, key):
         raise ValueError("release_calendar_expired")
     local = to_ny_time(now).date().isoformat()
     first = date.fromisoformat(local) - timedelta(days=400)
@@ -276,7 +279,7 @@ def fed_balance(now, calendar):
 def _monthly(now, calendar, key, series, source, *, low, high, digits, compute):
     if calendar is None:
         raise ValueError("release_calendar_missing")
-    if calendar.expired(now):
+    if calendar.expired(now, key):
         raise ValueError("release_calendar_expired")
     current, following = calendar.release_for(key, now)
     first = current.period - timedelta(days=800)
@@ -395,7 +398,7 @@ def cape_rows():
 def _cape_release(now, calendar):
     if calendar is None:
         raise ValueError("release_calendar_missing")
-    if calendar.expired(now):
+    if calendar.expired(now, "cape"):
         raise ValueError("release_calendar_expired")
     current, following = calendar.release_for("cape", now)
     values = cape_rows()

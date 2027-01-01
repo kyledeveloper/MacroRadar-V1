@@ -2,6 +2,7 @@ import json
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -80,6 +81,33 @@ class SpyTests(unittest.TestCase):
         self.assertEqual(result['gex']['regime'], 'NEUTRAL_GAMMA')
         self.assertEqual(result['gex']['included'], 6)
         self.assertIsNone(result['flip']['value'])
+
+    def test_historical_snapshot_rejects_a_later_curve(self):
+        later = datetime.fromisoformat("2026-10-12T19:00:00-04:00")
+        chain = read_chain(self.data, later)
+        for asof in ("2026-10-09", "2026-10-12"):
+            with self.subTest(asof=asof), self.assertRaisesRegex(ValueError, "predate"):
+                calculate(chain, RateCurve({1: .04}, asof=asof))
+        self.assertEqual(calculate(chain, self.rates)["gex"]["rate_asof"], "2026-10-08")
+
+    def test_local_snapshot_fetches_curve_as_of_historical_valuation(self):
+        later = datetime.fromisoformat("2026-10-12T19:00:00-04:00")
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "spy.json"
+            path.write_text(json.dumps(self.data))
+            with patch("radar.data.spy.alpaca_headers", return_value=None), \
+                 patch("radar.data.spy.os.getenv", return_value="auto"), \
+                 patch("radar.data.spy.time.monotonic", return_value=0):
+                stamps = []
+
+                def lookup(stamp):
+                    stamps.append(stamp)
+                    return self.rates
+
+                result = collect(later, RateCurve({1: .04}, asof="2026-10-09"), path,
+                                 historical_rates=lookup)
+            self.assertEqual(stamps, [self.now])
+            self.assertEqual(result["gex"]["rate_asof"], "2026-10-08")
 
     def test_invalid_or_incomplete_snapshot(self):
         for ts in [None, '2026-10-09T19:00', '2026-10-10T17:00:00Z', '2026-09-01T15:00:00Z']:

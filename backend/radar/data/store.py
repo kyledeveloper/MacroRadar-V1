@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 
+from radar.core.rates import precedes_valuation
 from radar.core.study import publication_window
 
 from . import history
@@ -18,6 +19,7 @@ def writer(root):
         with closing(sqlite3.connect(root / "radar.sqlite3")) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=FULL")
             db.execute("CREATE TABLE IF NOT EXISTS publication(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)")
             yield db
 
@@ -36,6 +38,8 @@ def _capture(db, now, item):
         return
     stamp = datetime.fromisoformat(item["valuation_at"])
     if stamp.tzinfo is None or now.tzinfo is None or stamp > now:
+        return
+    if not spot_only and "rate_asof" in item and not precedes_valuation(item["rate_asof"], stamp):
         return
     db.execute("""CREATE TABLE IF NOT EXISTS spy_observations(
         source TEXT NOT NULL, method TEXT NOT NULL, valuation_at TEXT NOT NULL,
@@ -90,13 +94,12 @@ def read(root, *, history_at=None):
     if not path.is_file():
         return {"metrics": {}}
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='publication'").fetchone():
-            db.execute("BEGIN")
-            state = _read(db)
-            if history_at is not None:
-                state["observations"], state["outside"] = _history(db, history_at)
-            return state
-        return {"metrics": {}}
+        db.execute("BEGIN")
+        state = _read(db) if db.execute("SELECT 1 FROM sqlite_master WHERE name='publication'").fetchone() else {"metrics": {}}
+        if history_at is not None:
+            state["observations"], state["outside"] = _history(db, history_at)
+            state["metrics"].update(history.dashboard_closes(db, history_at, state["metrics"]))
+        return state
 
 
 def publish(db, now, metrics, *, pool=None, curve=None):

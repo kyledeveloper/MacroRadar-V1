@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from radar.core import american
 from radar.core.gex import compute_gex, solved_legs
 from radar.core.market_sessions import NY_TZ, is_nyse_trading_day, session_close
+from radar.core.rates import precedes_valuation
 from .http import alpaca_headers
 from . import nasdaq, opra
 
@@ -228,6 +229,8 @@ def _comparison(chain, solved):
 def calculate(chain, rates, *, require_expiry_sides=False):
     if rates.is_fallback:
         raise ValueError('Verified curve required')
+    if not precedes_valuation(rates.asof, chain.observed):
+        raise ValueError('Rate curve must predate the SPY valuation date')
     result = compute_gex(chain.rows, spot=chain.spot, now=chain.observed, r=rates)
     if result['included_sides'] != ['C', 'P']:
         raise ValueError('Missing solved contracts')
@@ -294,10 +297,18 @@ def estimate(snapshot, rates):
     return result
 
 
-def collect(now, rates, path: Path | None = None, source_zone=None, *, on_spot=None):
+def collect(now, rates, path: Path | None = None, source_zone=None, *, on_spot=None,
+            historical_rates=None):
     if path and path.stat().st_size > 32 * 1024 * 1024:
         raise ValueError('Snapshot too large')
     start = time.monotonic()
+
+    def valuation_rates(stamp):
+        if (historical_rates is not None and not rates.is_fallback
+                and not precedes_valuation(rates.asof, stamp)):
+            return historical_rates(stamp)
+        return rates
+
     selected = os.getenv("RADAR_SPY_SOURCE","auto")
     if selected not in ("auto","nasdaq","opra"):
         raise ValueError("Unknown SPY source")
@@ -316,7 +327,8 @@ def collect(now, rates, path: Path | None = None, source_zone=None, *, on_spot=N
     else:
         if selected == "opra":
             raise MissingCredentials
-        return estimate(nasdaq.fetch(now),rates)
+        snapshot = nasdaq.fetch(now)
+        return estimate(snapshot, valuation_rates(snapshot.valuation))
     chain = read_chain(payload, now + timedelta(seconds=time.monotonic()-start), source, source_zone)
-    return calculate(chain, rates)
+    return calculate(chain, valuation_rates(chain.observed))
 

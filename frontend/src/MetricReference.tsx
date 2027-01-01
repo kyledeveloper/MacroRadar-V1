@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {bands} from './health';
 import {packs, type Language} from './i18n';
+import {historyFrequency} from './metricSchedule';
 import {loadHistory, type History, type HistoryRow, type Name} from './snapshot';
 
 type Format = (name:Name, value:number|null, lang:Language, compact?:boolean)=>string;
@@ -43,7 +44,8 @@ type Result = {days:Days; history:History|null};
 
 export function MetricHistory({name,lang,format,mode}:Props & {mode:'demo'|'live'|'offline'}) {
   const t=packs[lang];
-  const [days,setDays]=useState<Days>(30);
+  const frequency=historyFrequency(name);
+  const [days,setDays]=useState<Days>(()=>frequency==='monthly'?365:frequency==='weekly'?90:30);
   const [result,setResult]=useState<Result>();
   useEffect(()=>{
     if(mode==='demo') return;
@@ -68,7 +70,8 @@ export function MetricHistory({name,lang,format,mode}:Props & {mode:'demo'|'live
     {mode==='demo' ? <p>{t.historyDemo}</p> :
       history===undefined ? <p role="status">{t.historyLoading}</p> :
       history===null ? <p role="status">{t.historyError}</p> : <>
-        <p>{t.historyCoverage.replace('{count}',String(history.rows.length)).replace('{total}',String(history.sessions.length))}</p>
+        <p>{(frequency==='daily'?t.historyCoverage:t.historyReleaseCoverage)
+          .replace('{count}',String(history.rows.length)).replace('{total}',String(history.sessions.length))}</p>
         {name==='rate10' && observed.length>0 && <p>{t.historyRange} {format(name,Math.min(...observed),lang)} – {format(name,Math.max(...observed),lang)}</p>}
         {history.rows.length ? <HistoryChart key={days} history={history} name={name} lang={lang} format={format}/> : <p>{t.historyEmpty}</p>}
       </>}
@@ -77,25 +80,51 @@ export function MetricHistory({name,lang,format,mode}:Props & {mode:'demo'|'live
 
 function HistoryChart({history,name,lang,format}:Props & {history:History}) {
   const t=packs[lang];
+  const frequency=historyFrequency(name);
+  const releaseHistory=frequency!=='daily';
   const sessions=history.sessions;
   const byDate=new Map<string,HistoryRow>(history.rows.map(row=>[row.session,row]));
-  const points=sessions.map(day=>byDate.get(day));
+  // The time scale includes gaps, while release charts step only through published observations.
+  const dates=releaseHistory?sessions.filter(day=>byDate.has(day)):sessions;
+  const points=dates.map(day=>byDate.get(day));
   const [active,setActive]=useState<number|null>(null);
-  const selected=active ?? sessions.indexOf(history.rows[0].session);
+  const selected=active ?? dates.indexOf(history.rows[0].session);
   const row=points[selected];
   const min=Math.min(...history.rows.map(point=>point.value));
   const max=Math.max(...history.rows.map(point=>point.value));
   const inset=8;
   const height=154;
   const width=480;
-  const x=(i:number)=>inset+(width-2*inset)*i/Math.max(1,sessions.length-1);
+  const first=Date.parse(sessions[0]);
+  const last=Date.parse(sessions[sessions.length-1]);
+  const position=(i:number)=>releaseHistory
+    ? (last===first?0.5:(Date.parse(dates[i])-first)/(last-first))
+    : i/Math.max(1,dates.length-1);
+  const x=(i:number)=>inset+(width-2*inset)*position(i);
   const y=(value:number)=>max===min ? height/2 : inset+(height-2*inset)*(max-value)/(max-min);
-  const line=points.map((point,i)=>point ? `${points[i-1]?'L':'M'}${x(i)},${y(point.value)}` : '').join(' ');
-  const date=(session:string)=>new Intl.DateTimeFormat(lang,{month:'short',day:'numeric',timeZone:'UTC'})
-    .format(new Date(session));
+  const line=releaseHistory?'':points.map((point,i)=>point ? `${points[i-1]?'L':'M'}${x(i)},${y(point.value)}` : '').join(' ');
+  const acrossYears=sessions[0].slice(0,4)!==sessions[sessions.length-1].slice(0,4);
+  const date=new Intl.DateTimeFormat(lang,{
+    month:'short', day:frequency==='monthly'?undefined:'numeric',
+    year:frequency==='monthly'?'numeric':releaseHistory&&acrossYears?'2-digit':undefined,
+    timeZone:'UTC',
+  });
+  const lastPoint=dates.length-1;
+  const ticks=[lastPoint];
+  if(releaseHistory && position(lastPoint)-position(0)>=0.26){
+    ticks.unshift(0);
+    const middle=points.reduce((nearest,_,i)=>{
+      if(position(i)-position(0)<0.26 || position(lastPoint)-position(i)<0.26) return nearest;
+      const center=(position(0)+position(lastPoint))/2;
+      return nearest===null || Math.abs(position(i)-center)<Math.abs(position(nearest)-center)?i:nearest;
+    },null as number|null);
+    if(middle!==null) ticks.splice(1,0,middle);
+  }
+  const tickLabels=ticks.map(i=>date.format(new Date(dates[i])));
+  const exactDate=new Intl.DateTimeFormat(lang,{month:'short',day:'numeric',year:'2-digit',timeZone:'UTC'});
   return <div className="historyChart">
     <div className="historyReading">
-      <span>{sessions[selected]}</span>
+      <span>{dates[selected]}</span>
       <strong>{row ? format(name,row.value,lang) : t.unavailable}</strong>
       {row?.quality==='revised' && <small>{t.historyRevised}</small>}
       {row && (row.quality==='estimated'||row.quality==='estimated_limited') && <small>{t.historyEstimate}
@@ -108,24 +137,36 @@ function HistoryChart({history,name,lang,format}:Props & {history:History}) {
       </div>
       <div className="historyGraph" onPointerMove={event=>{
         const rect=event.currentTarget.getBoundingClientRect();
-        const position=((event.clientX-rect.left)/rect.width*width-inset)/(width-2*inset);
-        setActive(Math.round(Math.max(0,Math.min(1,position))*(sessions.length-1)));
+        if(!rect.width) return;
+        const cursor=(event.clientX-rect.left)/rect.width*width;
+        const index=releaseHistory
+          ? dates.reduce((nearest,_,i)=>Math.abs(x(i)-cursor)<Math.abs(x(nearest)-cursor)?i:nearest,0)
+          : Math.round(Math.max(0,Math.min(1,(cursor-inset)/(width-2*inset)))*lastPoint);
+        setActive(index);
       }} onPointerLeave={()=>setActive(null)}>
         <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
           {[inset,height/2,height-inset].map(at=><line className="chartGrid" key={at} x1={0} x2={width} y1={at} y2={at}/>)}
-          <path className="chartLine" d={line}/>
-          {points.map((point,i)=>point && (point.quality!=='close' || (!points[i-1] && !points[i+1])) &&
+          {releaseHistory && ticks.map(i=><line className="chartGrid" key={i} x1={x(i)} x2={x(i)} y1={height-inset} y2={height}/>)}
+          {line && <path className="chartLine" d={line}/>}
+          {points.map((point,i)=>point && (releaseHistory || point.quality!=='close' || (!points[i-1] && !points[i+1])) &&
             <circle key={point.session} className={point.quality==='close'||point.quality==='release'?'chartPoint':'chartEstimate'}
               cx={x(i)} cy={y(point.value)} r={3}/>)}
           <line className="chartCursor" x1={x(selected)} x2={x(selected)} y1={inset} y2={height-inset}/>
           {row && <circle className={row.quality==='close'||row.quality==='release'?'chartPoint':'chartEstimate'}
             cx={x(selected)} cy={y(row.value)} r={4}/>}
         </svg>
-        <input className="chartKeyboard" type="range" min={0} max={sessions.length-1} value={selected}
-          aria-label={t.historyTitle} aria-valuetext={`${sessions[selected]} · ${row?format(name,row.value,lang):t.unavailable}`}
+        <input className="chartKeyboard" type="range" min={0} max={lastPoint} value={selected}
+          aria-label={t.historyTitle} aria-valuetext={`${dates[selected]} · ${row?format(name,row.value,lang):t.unavailable}`}
           onChange={event=>setActive(Number(event.target.value))}/>
-        <div className="historyDates" aria-hidden="true"><span>{date(sessions[0])}</span>
-          <span>{date(sessions[sessions.length-1])}</span></div>
+        {releaseHistory ? <div className="historyDates historyReleaseDates" aria-hidden="true">
+          {ticks.map((i,j)=><time key={dates[i]} dateTime={dates[i]}
+            style={{left:`${x(i)/width*100}%`,transform:position(i)<0.15?'none':position(i)>0.85?'translateX(-100%)':undefined}}>
+            {tickLabels.indexOf(tickLabels[j])===tickLabels.lastIndexOf(tickLabels[j])
+              ? tickLabels[j] : exactDate.format(new Date(dates[i]))}
+          </time>)}
+        </div> : <div className="historyDates" aria-hidden="true">
+          <span>{date.format(new Date(sessions[0]))}</span><span>{date.format(new Date(sessions[sessions.length-1]))}</span>
+        </div>}
       </div>
     </div>
   </div>;

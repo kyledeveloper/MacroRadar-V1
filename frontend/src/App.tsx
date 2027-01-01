@@ -4,6 +4,7 @@ import {Activity, ArrowUpRight, BriefcaseBusiness, CalendarDays, ChevronDown, Ci
 import {packs, message, type Language} from './i18n';
 import {bandHealth, type Health} from './health';
 import {HealthReference, MetricHistory} from './MetricReference';
+import {collectionSchedule} from './metricSchedule';
 import {load, names, type Name, type Reading, type Snapshot} from './snapshot';
 
 const sections = [
@@ -79,7 +80,8 @@ function Tag({name,reading,lang}:{name:Name,reading:Reading,lang:Language}){
   const uncertain=reading.coverageLimited || (reading.quoteTimeUnknown && !reading.regime);
   const model=reading.modelRegime ? message(lang,reading.modelRegime) : null;
   const health=bandHealth(name,reading);
-  const label=(model ? t.modelEstimate+' · '+model : null)
+  const label=(reading.reason==='history_close' ? t.history_close : null)
+    || (model ? t.modelEstimate+' · '+model : null)
     || (reading.status==='fresh' && !uncertain ? message(lang,name==='spread' && health==='caution' ? 'curveFlat' : reading.regime) : null)
     || (health ? t[healthKeys[health]] : null)
     || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? t.estimated : t[reading.status]);
@@ -274,6 +276,9 @@ function Detail({snapshot,lang,name,close}:Props & {name:Name,close:()=>void}){
       <h2 id="detail-title">{t[name]}</h2>
       <div className="detailValue"><strong>{formatted(name,m.value,lang)}</strong><Tag name={name} lang={lang} reading={m}/></div>
       <p>{t[(name+'Help') as `${Name}Help`]}</p>
+      <dl className="detailSchedule">
+        <dt>{t.collectionFrequency}</dt><dd>{t[collectionSchedule[name]]}</dd>
+      </dl>
       <MetricHistory name={name} lang={lang} format={formatted} mode={snapshot.mode}/>
       <HealthReference name={name} lang={lang} format={formatted}/>
       {name==='gex' && <GexDiagnostics reading={m} lang={lang}/>}

@@ -6,7 +6,7 @@ import unittest
 
 from radar.api import response
 from radar.data.history import read_history
-from radar.data.history import publication_rows
+from radar.data.history import publication_rows, save
 from radar.data.store import publish, writer
 
 
@@ -51,6 +51,28 @@ class MetricHistoryTest(unittest.TestCase):
             publish(db, NOW, {"flip": point(654, close, coverage_limited=False)})
             publish(db, NOW, {"flip": estimate})
         self.assertEqual(self.read("flip")[0], dict(session=DAY, value=654, source="Test feed", quality="close"))
+
+    def test_legacy_spy_close_with_same_day_curve_is_hidden_until_replaced(self):
+        close = DAY + "T13:00:00-05:00"
+        evidence = point(1.2, valuation_at=close, source_asof=DAY, source_date_conflict=False,
+                         quality="estimated", coverage_limited=True, rate_asof=DAY)
+        with writer(self.root) as db, db:
+            db.execute("""CREATE TABLE metric_eod(metric TEXT, session TEXT, value REAL, source TEXT,
+                          quality TEXT, PRIMARY KEY(metric, session))""")
+            db.executemany("INSERT INTO metric_eod VALUES (?, ?, ?, ?, ?)",
+                           [(key, DAY, value, "Test feed", "estimated_limited")
+                            for key, value in (("gex", 1.2), ("flip", 655))])
+            db.execute("CREATE TABLE spy_observations(valuation_at TEXT, spot_only INTEGER, evidence TEXT)")
+            db.execute("INSERT INTO spy_observations VALUES (?, 0, ?)", (close, json.dumps(evidence)))
+        self.assertEqual(self.read("gex"), [])
+        self.assertEqual(self.read("flip"), [])
+        self.assertEqual(list(publication_rows(NOW, {"gex": evidence})), [])
+        with writer(self.root) as db, db:
+            corrected = dict(evidence, rate_asof="2026-12-23")
+            save(db, publication_rows(NOW, {"gex": corrected, "flip": dict(corrected, value=654)}))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM spy_observations").fetchone()[0], 1)
+        self.assertEqual(self.read("gex")[0]["value"], 1.2)
+        self.assertEqual(self.read("flip")[0]["value"], 654)
 
     def test_strict_opra_intraday_sample_is_not_eod_history(self):
         at = datetime.fromisoformat("2026-10-09T16:05:00-04:00")

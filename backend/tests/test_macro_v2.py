@@ -308,12 +308,47 @@ class MacroV2FeedTests(FixtureCase):
             with self.subTest(key=key, at=at):
                 self.assertIs(daily_window(key, datetime.fromisoformat(at)), expected)
 
+    def test_missing_daily_feed_can_bootstrap_once_outside_its_window(self):
+        now = datetime.fromisoformat("2026-10-10T03:00:00-04:00")
+        schedule = FeedSchedule()
+        self.assertFalse(daily_window("dxy", now))
+        with patch.object(markets, "fx", side_effect=TimeoutError) as fetch:
+            _, first = collect(now, self.directory, schedule=schedule)
+            _, second = collect(now + timedelta(minutes=15), self.directory,
+                                schedule=schedule, previous=first)
+        self.assertEqual(first["dxy"]["status"], "unavailable")
+        self.assertNotIn("dxy", second)
+        fetch.assert_called_once_with(now)
+
 
 class MacroV2ApplicationTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+
+    def test_dashboard_uses_recent_daily_closes_only_when_publication_is_missing(self):
+        with writer(self.root) as db, db:
+            save(db, [("be10", "2026-10-08", 2.2, "FRED", "close"),
+                      ("be10", "2026-10-09", 2.3, "FRED", "close"),
+                      ("be10", "2026-10-12", 9.9, "future", "close"),
+                      ("rrp", "2026-10-09", 0, "FRED", "close"),
+                      ("dxy", "2026-08-31", 99, "expired", "close"),
+                      ("cpi", "2026-10-09", 3, "FRED", "revised")])
+        metrics = dashboard(self.root, NOW)["metrics"]
+        self.assertEqual((metrics["be10"]["value"], metrics["be10"]["observed_at"],
+                          metrics["be10"]["status"], metrics["be10"]["reason"]),
+                         (2.3, "2026-10-09", "stale", "history_close"))
+        self.assertEqual(metrics["rrp"]["value"], 0)
+        self.assertIsNone(metrics["dxy"]["value"])
+        self.assertIsNone(metrics["cpi"]["value"])
+
+        with writer(self.root) as db:
+            publish(db, NOW, {"be10": dict(value=2.4, source="live FRED", status="fresh",
+                                           observed_at="2026-10-09")})
+        current = dashboard(self.root, NOW)["metrics"]["be10"]
+        self.assertEqual((current["value"], current["source"], current["status"]),
+                         (2.4, "live FRED", "fresh"))
 
     def test_monthly_reading_stays_fresh_until_next_release_then_becomes_stale(self):
         calendar = load_calendar()
@@ -334,7 +369,7 @@ class MacroV2ApplicationTests(unittest.TestCase):
         self.assertEqual(stale["next_release_at"], following.release_at.isoformat())
         json.dumps(dashboard(self.root, after), allow_nan=False)
 
-    def test_stale_release_value_cannot_be_renewed_by_old_calendar_version(self):
+    def test_matching_release_stays_fresh_across_calendar_versions(self):
         calendar = load_calendar()
         current, following = calendar.release_for("cpi", NOW)
         item = dict(value=2.9, source="FRED CPIAUCSL", observed_at=current.release_date, status="fresh",
@@ -343,7 +378,8 @@ class MacroV2ApplicationTests(unittest.TestCase):
         with writer(self.root) as db:
             publish(db, NOW, {"cpi": item})
         result = dashboard(self.root, NOW)["metrics"]["cpi"]
-        self.assertEqual((result["status"], result["reason"]), ("stale", "release_calendar_changed"))
+        self.assertEqual((result["status"], result["reason"]), ("fresh", None))
+        self.assertEqual(result["calendar_version"], calendar.version)
 
     def test_expired_calendar_suppresses_release_metrics(self):
         calendar = load_calendar()
@@ -386,13 +422,18 @@ class MacroV2HistoryTests(unittest.TestCase):
         self.root = Path(folder.name)
 
     def test_monthly_history_uses_release_date_even_when_not_a_trading_day(self):
-        item = release_reading(NOW, "test", "2026-10-03", 4.2, "2026-10-20T08:30:00-04:00")
+        item = release_reading(NOW, "test", "2026-10-03", 4.2, "2026-10-20T08:30:00-04:00",
+                               reference_period="2026-09-01")
         rows = list(publication_rows(NOW, {"unrate": item}))
-        self.assertEqual(rows, [("unrate", "2026-10-03", 4.2, "test", "revised")])
+        self.assertEqual(rows, [("unrate", "2026-10-03", 4.2, "test", "revised", "2026-09-01")])
+        bundled = json.loads(DEFAULT_PATH.read_text())
+        employment = next(event for event in bundled["events"] if event["id"] == "employment")
+        release = next(row for row in employment["releases"] if row["period"] == "2026-09-01")
+        release["release_at"] = "2026-10-03T08:30:00-04:00"
         with writer(self.root) as db:
-            publish(db, NOW, {"unrate": dict(item, reference_period="2026-09-01",
-                                              calendar_version=load_calendar().version)})
-        history = read_history(self.root, NOW, "unrate", 30)
+            publish(db, NOW, {"unrate": item})
+        with patch.object(release_calendar, "load_for", return_value=release_calendar.parse(bundled)):
+            history = read_history(self.root, NOW, "unrate", 30)
         self.assertIn("2026-10-03", history["sessions"])
         self.assertEqual(history["rows"][0]["session"], "2026-10-03")
 
@@ -409,7 +450,8 @@ class MacroV2HistoryTests(unittest.TestCase):
         self.assertEqual(list(publication_rows(NOW, {"unrate": stale, "cpi": missing})), [])
 
     def test_duplicate_publication_is_idempotent(self):
-        item = release_reading(NOW, "test", "2026-10-03", 4.2, "2026-10-20T08:30:00-04:00")
+        item = release_reading(NOW, "test", "2026-10-02", 4.2, "2026-10-20T08:30:00-04:00",
+                               reference_period="2026-09-01")
         with writer(self.root) as db:
             publish(db, NOW, {"unrate": item})
             publish(db, NOW, {"unrate": dict(item, value=4.3)})

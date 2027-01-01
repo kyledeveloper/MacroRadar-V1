@@ -26,7 +26,7 @@ def pool_record(db, name, day, symbols, now, reason):
     version = hashlib.sha256(encoded.encode()).hexdigest()
     with db:
         db.execute("INSERT OR REPLACE INTO equity_pool VALUES (?,?,?,?,?,?)",
-                   (name, str(day), version, encoded, now.isoformat(), reason))
+                   (name, str(day), version, encoded, now.isoformat() if now else None, reason))
 
 
 def save_breadth(db, symbol, day, closes, source):
@@ -53,7 +53,7 @@ def save_iv(db, record):
     return count
 
 
-def import_csv(db, path, now):
+def import_csv(db, path, now, *, reconcile=None):
     """Read contiguous raw rows per (symbol, session). Any invalid group rolls back the file."""
     initialize(db)
     inserted = 0
@@ -75,6 +75,8 @@ def import_csv(db, path, now):
                 inserted += save_iv(db, record)
             except (ValueError, TypeError, OverflowError) as exc:
                 raise ValueError(f"CSV group ending at row {reader.line_num}: {exc}") from exc
+        if reconcile is not None:
+            reconcile(db)
     return inserted
 
 

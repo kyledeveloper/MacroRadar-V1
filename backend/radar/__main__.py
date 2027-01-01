@@ -1,12 +1,16 @@
 """Run with python3.12 -m radar from the backend directory."""
 import argparse
 from datetime import datetime, timezone
+import json
 import logging
+import signal
+import sqlite3
 import os
 from pathlib import Path
 
 from . import api, backfill, collector
 from .data.history import KEYS
+from .macro import calendar_sync
 from .macro.catalog import NEW_KEYS, RELEASE_KEYS
 
 
@@ -23,6 +27,9 @@ def main():
     job.add_argument("--once", action="store_true")
     job.add_argument("--macro-only", action="store_true", help="Skip the equity universe")
     job.add_argument("--interval", type=int, default=900, help="Seconds between schedule checks (minimum 60)")
+    job.add_argument("--recover-history", action="store_true",
+                     help="Back up SQLite and refill recent history on startup and daily")
+    sub.add_parser("sync-calendar", help="Refresh and validate official release schedules")
     load = sub.add_parser("import", help="Import raw, dated call quotes")
     load.add_argument("csv", type=Path)
     history = sub.add_parser("backfill", help="Backfill dated EOD metric history")
@@ -39,7 +46,12 @@ def main():
         return
     raw = os.getenv("RADAR_SYMBOLS")
     symbols = [s.strip() for s in raw.split(",")] if raw else None
-    if args.command == "import":
+    if args.command == "sync-calendar":
+        result = calendar_sync.sync(root, datetime.now(timezone.utc), force=True)
+        print(json.dumps(result, indent=2))
+        if any(item["status"] == "rejected" for item in result["results"].values()):
+            raise SystemExit(1)
+    elif args.command == "import":
         print("Imported observations:", collector.ingest(root, args.csv, symbols))
     elif args.command == "backfill":
         start, end, expected, counts = backfill.run(root, datetime.now(timezone.utc), args.days, symbols,
@@ -53,7 +65,22 @@ def main():
     else:
         if args.interval < 60:
             parser.error("--interval must be at least 60 seconds")
-        collector.run(root, symbols, args.interval, args.once, args.macro_only)
+        if args.once and args.recover_history:
+            parser.error("--recover-history requires a continuous collector")
+        def request_stop(_signal, _frame):
+            # Unwind the active SQLite context and wake the collector even when it is idle.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            raise KeyboardInterrupt
+
+        # Leave Ctrl-C's existing KeyboardInterrupt behavior intact.
+        previous = signal.signal(signal.SIGTERM, request_stop)
+        try:
+            collector.run(root, symbols, args.interval, args.once, args.macro_only,
+                          recover_history=args.recover_history)
+        except KeyboardInterrupt:
+            logging.info("Collector stopped")
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
 
 if __name__ == "__main__":
@@ -63,5 +90,5 @@ if __name__ == "__main__":
         pass
     except BlockingIOError:
         raise SystemExit("Another collector or import is running")
-    except ValueError as error:
+    except (ValueError, sqlite3.Error) as error:
         raise SystemExit(str(error))

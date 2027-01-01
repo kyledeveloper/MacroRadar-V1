@@ -1,12 +1,17 @@
 """Single-writer collection and import. No HTTP request can initiate a collection."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
 import logging
 import os
 from pathlib import Path
 import time
+from threading import Event, Thread
+import sqlite3
+from xml.etree.ElementTree import ParseError
 
-from . import equities, macro
+from . import backfill, equities, macro, recovery
 from .application import equity_update, missing
 from .core.market_sessions import NY_TZ, is_completed_baseline_fresh, latest_completed_session_date, is_nyse_trading_day, session_close, to_ny_time
 from .core.rates import RateCurve
@@ -15,9 +20,11 @@ from .data import spy
 from .data.http import alpaca_headers
 from .data.store import capture_spot, capture_study, collector_lifetime, publish, read, writer
 from .equities.reference import SERIES
+from .macro import calendar_sync, release_calendar
+from .macro.catalog import RELEASE_KEYS
 
 log = logging.getLogger(__name__)
-FEED_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, HTTPException)
+FEED_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, HTTPException, ParseError)
 
 
 def pool_due(pool, now):
@@ -38,17 +45,17 @@ def pool_due(pool, now):
                                   "universe_unavailable"} and elapsed >= timedelta(hours=1)
 
 
+def snapshot_signature(path):
+    try:
+        stat = Path(path).stat()
+    except OSError:
+        return (path, None, None)
+    return (path, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
 def spy_due(schedule, now, previous, path):
     if path:
-        try:
-            stat = Path(path).stat()
-            signature = (path, stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            signature = (path, None, None)
-        if signature == schedule.snapshot_signature:
-            return False
-        schedule.snapshot_signature = signature
-        return True
+        return snapshot_signature(path) != schedule.snapshot_signature
 
     intraday, close_ready = macro.market_window(now)
     if intraday:
@@ -73,7 +80,7 @@ def spy_due(schedule, now, previous, path):
     return close_ready and schedule.daily_due("spy", now, current)
 
 
-def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, previous=None):
+def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, previous=None, stop=None):
     start = time.monotonic()
 
     def clock():
@@ -81,16 +88,39 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
 
     previous = previous or {}
     if schedule is None and not previous:
-        curve, metrics = macro.collect(now, root / "feeds")
+        curve, metrics = macro.collect(now, root / "feeds", calendar_root=root)
     else:
-        curve, metrics = macro.collect(now, root / "feeds", schedule=schedule, previous=previous)
-    if metrics:
+        curve, metrics = macro.collect(now, root / "feeds", schedule=schedule, previous=previous, calendar_root=root)
+    if stop is not None and stop.is_set():
+        return
+    if RELEASE_KEYS.intersection(metrics):
+        with release_calendar.publication_lock(root):
+            try:
+                active = release_calendar.load_for(root)
+            except (OSError, ValueError, sqlite3.Error):
+                active = None
+            published = clock()
+            # A sync can finish while the collection is downloading a release.
+            metrics = {key: item for key, item in metrics.items()
+                       if key not in RELEASE_KEYS or item.get("status") != "fresh"
+                       or (active is not None and active.reading_current(key, item, published))}
+            if metrics:
+                publish(db, published, metrics, curve=curve)
+    elif metrics:
         publish(db, clock(), metrics, curve=curve)
     path = os.getenv("RADAR_SPY_FILE")
-    if schedule is None or spy_due(schedule, clock(), previous.get("gex", {}), path):
-        exposures = collect_spy(db, clock, curve, path)
+    signature = snapshot_signature(path) if path else None
+    due = schedule is None or (
+        signature != schedule.snapshot_signature if path
+        else spy_due(schedule, clock(), previous.get("gex", {}), None))
+    if due:
+        exposures = collect_spy(db, clock, curve, path, stop=stop)
+        if stop is not None and stop.is_set():
+            return
         publish(db, clock(), exposures)
-    if include_pool:
+        if path and schedule is not None and exposures.get("gex", {}).get("status") == "fresh":
+            schedule.snapshot_signature = signature
+    if include_pool and (stop is None or not stop.is_set()):
         pool_time = clock()
         try:
             equities.collect(db, pool_time, curve, symbols)
@@ -103,10 +133,15 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
         equity_update(db, clock(), pool)
 
 
-def collect_spy(db, clock, curve, path):
+def collect_spy(db, clock, curve, path, *, stop=None):
+    def record_spot(item):
+        if stop is None or not stop.is_set():
+            capture_spot(db, clock(), item)
+
     try:
         exposures = spy.collect(clock(), curve, Path(path) if path else None, os.getenv("RADAR_SPY_TIMEZONE"),
-                                on_spot=lambda item: capture_spot(db, clock(), item))
+                                on_spot=record_spot,
+                                historical_rates=lambda stamp: macro.markets.rates(stamp, prior_day=True)[0])
     except spy.MissingCredentials:
         exposures = {k:missing("missing_credentials") for k in ("gex", "flip")}
     except FEED_ERRORS as exc:
@@ -153,52 +188,135 @@ def restore_curve(previous, now):
     return RateCurve(asof="", is_fallback=True, is_frozen=True)
 
 
-def run(root, symbols, interval, once=False, macro_only=False):
+def _sync_calendar(root, now):
+    try:
+        result = calendar_sync.sync(root, now)
+        if result is not None:
+            log.info("Release calendar %s: %s", result["version"],
+                     {key: item["status"] for key, item in result["results"].items()})
+    except (OSError, ValueError, sqlite3.Error):
+        log.exception("Release calendar sync failed")
+
+
+def _research_loop(root, stop):
+    attempt = None
+    while not stop.is_set():
+        now = datetime.now(timezone.utc)
+        due, _ = research_timing(now, attempt)
+        if due > now:
+            stop.wait((due - now).total_seconds())
+            continue
+        accepted = False
+        try:
+            curve = restore_curve(read(root), now)
+            # Research commits only observations. SQLite serializes its short
+            # writes independently of the regular collector's network I/O.
+            with closing(sqlite3.connect(root / "radar.sqlite3")) as db:
+                db.execute("PRAGMA synchronous=FULL")
+                exposures = collect_spy(db, lambda: datetime.now(timezone.utc), curve, None, stop=stop)
+                if stop.is_set():
+                    return
+                published = datetime.now(timezone.utc)
+                sample = exposures.get("gex", {})
+                capture_study(db, published, sample)
+                accepted = eligible_sample(sample, published)
+        except (OSError, sqlite3.Error):
+            log.exception("Cannot record SPY research sample")
+        attempt = now, accepted
+        log.info("SPY research sample %s", "eligible" if accepted else "unavailable or ineligible")
+
+
+@contextmanager
+def _research_lifetime(root, enabled, stop=None):
+    if stop is None:
+        stop = Event()
+    try:
+        if enabled:
+            Thread(target=_research_loop, args=(root, stop), daemon=True).start()
+        yield
+    finally:
+        stop.set()
+
+
+def run(root, symbols, interval, once=False, macro_only=False, *, recover_history=False, stop=None):
+    if stop is None:
+        stop = Event()
     schedule = None if once else macro.FeedSchedule()
     study_enabled = not once and research_enabled()
     regular_due = datetime.now(timezone.utc)
-    with collector_lifetime(root) as record:
-        while True:
+    last_calendar_day = None
+    calendar_job = None
+    recovery_due = regular_due
+    recovery_job = None
+    with collector_lifetime(root) as record, _research_lifetime(root, study_enabled, stop), ExitStack() as cleanup:
+        recovery_worker = None
+        if recover_history and not once:
+            recovery_worker = cleanup.enter_context(ThreadPoolExecutor(max_workers=1))
+        cleanup.callback(stop.set)
+        while not stop.is_set():
             now = datetime.now(timezone.utc)
             record(now)
-            with writer(root) as db:
+            local = to_ny_time(now)
+            if (schedule is not None and local.hour >= 6 and local.date() != last_calendar_day
+                    and (calendar_job is None or not calendar_job.is_alive())):
+                last_calendar_day = local.date()
+                calendar_job = Thread(target=_sync_calendar, args=(root, now), daemon=True)
+                calendar_job.start()
+            with ExitStack() as cycle:
+                try:
+                    db = cycle.enter_context(writer(root))
+                except BlockingIOError:
+                    if once:
+                        raise
+                    log.info("Writer busy, retrying in 10 seconds")
+                    stop.wait(10)
+                    continue
                 previous = read(root)
                 if schedule is not None and schedule.curve is None:
                     schedule.curve = restore_curve(previous, now)
-                research_due, reserve_end = research_timing(now, schedule.research_attempt) if study_enabled else (None, None)
-                if research_due is not None and now >= research_due:
-                    exposures = collect_spy(db, lambda: datetime.now(timezone.utc), schedule.curve, None)
-                    published = datetime.now(timezone.utc)
-                    sample = exposures.get("gex", {})
-                    capture_study(db, published, sample)
-                    accepted = eligible_sample(sample, published)
-                    schedule.research_attempt = (now, accepted)
-                    log.info("SPY research sample %s", "eligible" if accepted else "unavailable or ineligible")
-                if now >= regular_due and reserve_end is None:
+                _, reserve_end = research_timing(now, None) if study_enabled else (None, None)
+                if reserve_end is None and not stop.is_set():
+                    if recovery_job is not None and recovery_job.done():
+                        try:
+                            prepared = recovery_job.result()
+                            if prepared is not None:
+                                asof, start, end, sessions, rows = prepared
+                                _, inserted = backfill.apply(root, db, asof, start, sessions, rows, symbols,
+                                                             missing_only=True)
+                                log.info("History recovery %s to %s: %d rows added", start, end, inserted)
+                        except Exception:
+                            log.exception("History recovery failed; will retry")
+                            recovery_due = now + timedelta(hours=1)
+                        recovery_job = None
+                    if recovery_worker is not None and recovery_job is None and now >= recovery_due:
+                        log.info("Preparing history recovery in %s", root)
+                        recovery_job = recovery_worker.submit(recovery.prepare, root, now, stop)
+                        recovery_due = now + timedelta(days=1)
+                if now >= regular_due and reserve_end is None and not stop.is_set():
                     due = not macro_only and (once or (
                         macro.daily_window("pool", now) and pool_due(previous.get("pool", {}), now)
                     ))
                     refresh(db, root, now, symbols, include_pool=due, schedule=schedule,
-                            previous=previous.get("metrics", {}))
+                            previous=previous.get("metrics", {}), stop=stop)
+                    if stop.is_set():
+                        break
                     log.info("Checked scheduled feeds in %s", root)
                     regular_due = datetime.now(timezone.utc) + timedelta(seconds=interval)
             completed = datetime.now(timezone.utc)
             if once:
                 record(now, completed)
                 return
-            research_due, reserve_end = research_timing(completed, schedule.research_attempt) if study_enabled else (None, None)
+            _, reserve_end = research_timing(completed, None) if study_enabled else (None, None)
             next_run = max(regular_due, reserve_end) if reserve_end else regular_due
-            if research_due is not None:
-                next_run = min(next_run, research_due.astimezone(timezone.utc))
             delay = max(0, (next_run - completed).total_seconds())
             record(now, completed, delay)
-            time.sleep(delay)
+            stop.wait(delay)
+        log.info("Collector stopped")
 
 
 def ingest(root, path, symbols):
     with writer(root) as db:
         now = datetime.now(timezone.utc)
         count = equities.import_csv(db, path, now)
-        equity_update(db, now, equities.summary(db, now, symbols))
+        equity_update(db, now, equities.imported_summary(db, now, symbols))
         return count
-

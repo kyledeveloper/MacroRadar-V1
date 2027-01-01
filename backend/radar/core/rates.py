@@ -3,8 +3,11 @@ Interest rate curve and term structure interpolation module.
 Interpolates risk-free rates across maturities with offline fallback table.
 Adheres to Defensive Clause 1 and Defensive Clause 11.
 """
+from datetime import date
 from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Tuple
+
+from .market_sessions import to_ny_time
 
 
 MIN_FORWARD_RATE = 0.0001
@@ -22,6 +25,14 @@ DEFAULT_RATE_CURVE: Dict[float, float] = {
     10.00: 0.0380,  # 10Y
     30.00: 0.0395   # 30Y
 }
+
+
+def precedes_valuation(asof, valuation):
+    """A date-only closing curve has no verified same-day availability time."""
+    try:
+        return date.fromisoformat(asof) < to_ny_time(valuation).date()
+    except (TypeError, ValueError):
+        return False
 
 
 class RateCurve:

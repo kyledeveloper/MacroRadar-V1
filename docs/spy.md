@@ -12,9 +12,9 @@
 
 ## Snapshot file / 本地快照
 
-Set RADAR_SPY_FILE to the absolute path of a trusted JSON export and run the collector. The file takes precedence over credentials for SPY only. Treasury data is still required. The file must be at most 32 MiB. The example below illustrates the fields only. It is intentionally too small to pass coverage. **Use a separately obtained inventory**, never reconstruct it from the quote rows.
+Set RADAR_SPY_FILE to the absolute path of a trusted JSON export and run the collector. The file takes precedence over credentials for SPY only. Treasury data is still required. The daily Treasury curve has no verified intraday publication timestamp, so SPY valuations use a curve dated before the valuation date. The file must be at most 32 MiB. The example below illustrates the fields only. It is intentionally too small to pass coverage. **Use a separately obtained inventory**, never reconstruct it from the quote rows.
 
-设置 RADAR_SPY_FILE 指向本地可信 JSON 文件，再执行采集。仅覆盖 SPY 链，仍需有效利率。下例只展示字段，缺少完整到期日覆盖，不能作为有效样本。contracts 必须来自独立清单，不能由行情行反推。
+设置 RADAR_SPY_FILE 指向本地可信 JSON 文件，再执行采集。仅覆盖 SPY 链，仍需有效利率。日终国债曲线只有日期，SPY 估值统一使用早于估值日的曲线。当前曲线同日或更晚时，采集器查找更早的历史曲线。快照采集失败会在下一次常规采集时重试。下例只展示字段，缺少完整到期日覆盖，不能作为有效样本。contracts 必须来自独立清单，不能由行情行反推。
 
 ```json
 {

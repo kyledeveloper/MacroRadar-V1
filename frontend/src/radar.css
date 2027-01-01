@@ -111,6 +111,7 @@ article h3 { padding: 20px 0 9px; font-size:14px }
 .yields div { display:grid; text-align:center; background:#eff6f4; padding:8px 0; border-radius:6px }
 .yields strong { font-size:13px }
 dl { margin:20px 0 0; border-top:1px solid var(--border); padding-top:16px; display:grid; grid-template-columns:minmax(0,auto) minmax(0,1fr); gap:10px; font-size:13px }
+.detailSchedule { margin:10px 0 0; padding:0; border:0; gap:4px 10px }
 dt { overflow-wrap:anywhere }
 dt { color:var(--sub) }
 dd { text-align:right; overflow-wrap:anywhere }
@@ -206,6 +207,8 @@ dialog article { padding:clamp(16px,4vw,30px) }
 .historyGraph:focus-within { outline:2px solid #367f70; outline-offset:3px; border-radius:4px }
 .historyGraph svg { display:block; width:100%; height:154px; overflow:visible }
 .historyDates { display:flex; justify-content:space-between; color:var(--sub); font-size:10px; padding-top:2px }
+.historyReleaseDates { position:relative; min-height:17px }
+.historyReleaseDates time { position:absolute; white-space:nowrap; transform:translateX(-50%) }
 .chartGrid { stroke:#d9e6e3; vector-effect:non-scaling-stroke }
 .chartLine { fill:none; stroke:#147761; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; vector-effect:non-scaling-stroke }
 .chartPoint { fill:#147761; stroke:white; stroke-width:1; vector-effect:non-scaling-stroke }

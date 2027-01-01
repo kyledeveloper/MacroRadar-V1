@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from radar.application import dashboard
@@ -40,6 +41,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(view['pool']['eligible'],0)
 
     def test_lifetime_and_completion_are_independent(self):
+        stop = Event()
         def state():
             return dashboard(self.root,datetime.now(timezone.utc))['collector']
         self.assertEqual(state()['status'],'stopped')
@@ -51,10 +53,11 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(info['status'],'waiting')
             self.assertIsNotNone(info['last_completed_at'])
             self.assertIsNotNone(info['next_run_at'])
-            raise KeyboardInterrupt
-        with patch('radar.collector.refresh',side_effect=during), patch('radar.collector.time.sleep',side_effect=sleeping):
-            with self.assertRaises(KeyboardInterrupt):
-                run(self.root,None,900)
+            stop.set()
+        with patch('radar.collector.refresh',side_effect=during), \
+             patch.object(stop, 'wait', side_effect=sleeping), \
+             patch('radar.collector.Thread'):
+            run(self.root,None,900,stop=stop)
         last=state()['last_completed_at']
         with writer(self.root) as db:
             publish(db,NOW,{})

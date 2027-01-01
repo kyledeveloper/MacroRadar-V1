@@ -71,6 +71,46 @@ class EquityTests(unittest.TestCase):
         self.assertEqual(self.ingest([leg(bid=5)]), 0)
         self.assertIsNone(summary(self.db, NOW, ['AAPL'])['ivr'])
 
+    def test_conflict_invalidates_current_and_subsequent_history(self):
+        from radar import backfill, collector
+        from radar.application import dashboard
+        from radar.data.history import read_history, save
+        from radar.data.store import writer
+        root = self.path.parent
+        days = [d for d in sessions(180) if is_nyse_trading_day(d+timedelta(days=30))][:90]
+        with patch.object(collector, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            self.ingest([leg(d, bid=4 if d == DAY else 3) for d in days])
+            collector.ingest(root, self.path, ["AAPL"])
+            self.assertEqual(read_history(root, NOW, "ivr", 30)["rows"][0]["value"], 100)
+            with writer(root) as db, db:
+                save(db, [("ivr", str(days[1]), 50, "Custom", "close")])
+            self.ingest([leg(days[1], bid=5)])
+            collector.ingest(root, self.path, ["AAPL"])
+            self.assertIsNone(dashboard(root, NOW)["metrics"]["ivr"]["value"])
+            self.assertEqual(read_history(root, NOW, "ivr", 30)["rows"], [])
+            with patch.object(backfill, "_public", return_value=[]):
+                backfill.run(root, NOW, 30, ["AAPL"])
+            self.assertEqual(read_history(root, NOW, "ivr", 30)["rows"], [])
+
+    def test_conflict_recomputes_rank_when_coverage_remains(self):
+        from radar import equities
+        from radar.data.history import save
+        from radar.equities import store
+        days = sessions(91)
+        store.initialize(self.db)
+        store.pool_record(self.db, "Custom", DAY, ["AAPL"], NOW, None)
+        with self.db:
+            for index, day in enumerate(days):
+                iv = .3 if index == 0 else .4 if index == 1 else .2
+                store.save_iv(self.db, dict(symbol="AAPL", session=str(day), iv=iv, legs=[{"iv": iv}]))
+            save(self.db, [("ivr", str(DAY), 50, "Custom", "close")])
+            store.save_iv(self.db, dict(symbol="AAPL", session=str(days[1]), iv=.5, legs=[{"iv": .5}]))
+            equities.reconcile_ivr(self.db, through=str(days[1]))
+            self.assertEqual(self.db.execute("SELECT value FROM metric_eod").fetchone()[0], 50)
+            equities.reconcile_ivr(self.db)
+            self.assertEqual(self.db.execute("SELECT value FROM metric_eod").fetchone()[0], 100)
+
     def test_rank_window(self):
         self.assertIsNone(rank([1]*89))
         self.assertEqual(rank([1]*90), .5)

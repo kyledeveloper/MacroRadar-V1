@@ -1,6 +1,7 @@
 """Public macro collector. Feed failures are isolated per observation."""
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
+import sqlite3
 
 from radar.core.market_sessions import (
     is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
@@ -43,11 +44,10 @@ class FeedSchedule:
         self.curve = None
         self.snapshot_signature = None
         self.cboe_closes = None
-        self.research_attempt = None
         self.release_attempts = {}
 
-    def daily_due(self, key, now, current):
-        if current or not daily_window(key, now):
+    def daily_due(self, key, now, current, *, bootstrap=False):
+        if current or not (daily_window(key, now) or (bootstrap and key not in self.attempts)):
             return False
         day = latest_completed_session_date(now)
         previous_day, previous_time = self.attempts.get(key, (None, None))
@@ -126,7 +126,7 @@ def cboe_closes(now, cache_dir, schedule, previous):
     return {symbol: item for symbol, item in closes.items() if item.get("observed_at") == session}
 
 
-def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> tuple[RateCurve, dict]:
+def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None, calendar_root=None) -> tuple[RateCurve, dict]:
     if now.tzinfo is None:
         raise ValueError("Collection requires an aware timestamp")
     metrics = {}
@@ -134,8 +134,9 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
     session = latest_completed_session_date(now)
     intraday, close_ready = market_window(now)
     try:
-        calendar = release_calendar.load()
-    except (OSError, ValueError):
+        calendar = (release_calendar.load_for(calendar_root) if calendar_root is not None
+                    else release_calendar.load())
+    except (OSError, ValueError, sqlite3.Error):
         calendar = None
 
     def current(key):
@@ -146,7 +147,8 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
         return item.get("status") == "fresh" and stamp[:10] == session
 
     def daily(key):
-        return schedule is None or schedule.daily_due(key, now, current(key))
+        bootstrap = key in catalog.DAILY_KEYS and previous.get(key, {}).get("value") is None
+        return schedule is None or schedule.daily_due(key, now, current(key), bootstrap=bootstrap)
 
     curve = schedule.curve if schedule else None
     if schedule is None or schedule.daily_due("rate10", now, curve is not None and (
@@ -228,31 +230,12 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
         "erp": ("Shiller PE10 / FRED DGS10", markets.equity_risk_premium),
     }
 
-    def release_current(key, item):
-        if (item.get("status") != "fresh" or calendar.expired(now)
-                or item.get("calendar_version") != calendar.version):
-            return False
-        following = item.get("next_release_at")
-        if key in catalog.MONTHLY_KEYS:
-            try:
-                expected, next_entry = calendar.release_for(key, now)
-            except ValueError:
-                return False
-            return (item.get("reference_period") == expected.period.isoformat()
-                    and item.get("observed_at") == expected.release_date
-                    and following == (next_entry.release_at.isoformat() if next_entry else None))
-        try:
-            boundary = datetime.fromisoformat(following)
-        except (TypeError, ValueError):
-            return False
-        return boundary.tzinfo is not None and boundary > now
-
     for key, (source, fetch) in release_feeds.items():
         if calendar is None:
             metrics[key] = missing(source, "release_calendar_invalid")
             continue
         item = previous.get(key, {})
-        if calendar.expired(now):
+        if calendar.expired(now, key):
             metrics[key] = missing(source, "release_calendar_expired")
             continue
         if key in catalog.MONTHLY_KEYS:
@@ -262,14 +245,9 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None) -> 
             except ValueError:
                 release_at = None
         else:
-            boundary = item.get("next_release_at")
-            try:
-                release_at = datetime.fromisoformat(boundary) if boundary else now
-                if release_at.tzinfo is None or item.get("calendar_version") != calendar.version:
-                    release_at = now
-            except (TypeError, ValueError):
-                release_at = now
-        if schedule is not None and not schedule.release_due(key, now, release_current(key, item), release_at):
+            release_at = now
+        if schedule is not None and not schedule.release_due(
+                key, now, calendar.reading_current(key, item, now), release_at):
             continue
         try:
             metrics[key] = fetch(now, calendar)

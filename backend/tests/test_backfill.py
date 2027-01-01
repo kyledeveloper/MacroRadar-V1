@@ -21,6 +21,22 @@ class BackfillTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_backfill_preserves_historical_membership(self):
+        from radar.data.store import writer
+        from radar.equities import store
+        day = SESSIONS[-1]
+        with writer(self.root) as db:
+            store.initialize(db)
+            store.pool_record(db, "Custom", day, ["AAPL", "MSFT"], NOW, None)
+            store.save_breadth(db, "AAPL", day, [101] + [100]*49, "fixture")
+            store.save_breadth(db, "MSFT", day, [99] + [100]*49, "fixture")
+            store.save_breadth(db, "AAPL", SESSIONS[0], [101] + [100]*49, "fixture")
+        with patch.object(backfill, "_public", return_value=[]):
+            backfill.run(self.root, NOW, 2, ["AAPL"])
+            backfill.run(self.root, NOW, 2, ["MSFT"])
+        rows = read_history(self.root, NOW, "breadth", 2)["rows"]
+        self.assertEqual([(row["session"], row["value"]) for row in rows], [(day, 50)])
+
     def test_source_limit_and_partial_failure(self):
         lock = Lock()
         active = {source: 0 for source in ("cboe", "treasury", "yahoo", "fred")}
@@ -83,7 +99,9 @@ class BackfillTest(unittest.TestCase):
 
         rows = backfill._macro_rows("2026-09-01", sessions, fetch, now=NOW)
         by_key = {}
-        for key, day, value, source, quality in rows:
+        for key, day, value, source, quality, *reference in rows:
+            if key == "unrate":
+                self.assertTrue(reference)
             by_key.setdefault(key, {})[day] = (value, quality)
         self.assertEqual(by_key["be10"]["2026-09-04"][0], 2.3)
         self.assertEqual(by_key["be10"]["2026-10-09"][0], 2.4)

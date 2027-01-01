@@ -30,7 +30,7 @@ def sample(expiries=('261012','261023','261120')):
 class NasdaqTests(unittest.TestCase):
     def setUp(self):
         self.payload = sample()
-        self.rates = RateCurve({1:.04},asof='2026-10-08')
+        self.rates = RateCurve({1:.04},asof='2026-10-07')
 
     def fetch(self):
         with patch('radar.data.http.get',return_value=json.dumps(self.payload).encode()) as get, \

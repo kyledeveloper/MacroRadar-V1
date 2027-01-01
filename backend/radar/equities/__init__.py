@@ -8,13 +8,12 @@ import logging
 import sqlite3
 import time
 
-from radar.core.market_sessions import latest_completed_session_date, is_completed_baseline_fresh
+from radar.core.market_sessions import NY_TZ, session_close, latest_completed_session_date, is_completed_baseline_fresh
 from radar.core.rates import RateCurve
 from radar.data import daily
 from radar.data.http import alpaca_headers
 from . import providers, store
 from .reference import canonical, solve_reference, rank, REQUIRED, WINDOW
-from .store import import_csv
 
 __all__ = ["collect", "summary", "import_csv"]
 logger = logging.getLogger(__name__)
@@ -144,6 +143,62 @@ def collect(db: sqlite3.Connection, now: datetime, rates: RateCurve,
                     store.pool_record(db, name, day, pool, clock(), reason)
                     return
     store.pool_record(db, name, day, pool, clock(), reason)
+
+
+def historical_summary(db, session, name):
+    """Reconstruct a close only from the membership recorded for that session."""
+    record = store.current_members(db, name, session)
+    if record is None:
+        return None
+    day = date.fromisoformat(session)
+    asof = datetime.combine(day, session_close(day, "cash_regular"), NY_TZ) + timedelta(minutes=15)
+    symbols = json.loads(record["members"]) if name == "Custom" else None
+    return summary(db, asof, symbols)
+
+
+def import_csv(db, path, now):
+    return store.import_csv(db, path, now, reconcile=reconcile_ivr)
+
+
+def imported_summary(db, now, symbols):
+    if symbols is None:
+        return summary(db, now)
+    day = latest_completed_session_date(now)
+    record = store.current_members(db, "Custom", day)
+    if record is not None:
+        return summary(db, now, json.loads(record["members"]))
+    pool = _normalize(symbols)
+    result = summary(db, now, pool)
+    if result["ivr"] is not None or result["breadth"] is not None:
+        store.pool_record(db, "Custom", day, pool, None, None)
+        result = summary(db, now, pool)
+    return result
+
+
+def reconcile_ivr(db, *, start="0001-01-01", through="9999-12-31"):
+    """Recheck stored ranks whose rolling window includes disputed IV evidence."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='metric_eod'").fetchone():
+        return
+    conflicts = db.execute("""SELECT symbol, session FROM equity_iv
+        WHERE series=? AND conflict IS NOT NULL AND session<=?""", (store.SERIES, through)).fetchall()
+    affected = set()
+    for symbol, first in conflicts:
+        # After WINDOW newer valid samples the disputed value cannot affect rank.
+        end = db.execute("""SELECT session FROM equity_iv WHERE symbol=? AND series=?
+            AND session>? AND conflict IS NULL ORDER BY session LIMIT 1 OFFSET ?""",
+            (symbol, store.SERIES, first, WINDOW - 1)).fetchone()
+        for day, name in db.execute("""SELECT session, source FROM metric_eod
+                WHERE metric='ivr' AND session BETWEEN ? AND ? AND session<?""",
+                (max(first, start), through, end[0] if end else "9999-12-31")):
+            record = store.current_members(db, name, day)
+            if record is None or symbol in json.loads(record["members"]):
+                affected.add((day, name))
+    for day, name in affected:
+        pool = historical_summary(db, day, name)
+        if pool is None or pool["ivr"] is None:
+            db.execute("DELETE FROM metric_eod WHERE metric='ivr' AND session=?", (day,))
+        else:
+            db.execute("UPDATE metric_eod SET value=? WHERE metric='ivr' AND session=?", (pool["ivr"], day))
 
 
 def summary(db: sqlite3.Connection, now: datetime, symbols: list[str] | None = None) -> dict:

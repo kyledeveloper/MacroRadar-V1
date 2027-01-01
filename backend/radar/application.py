@@ -1,6 +1,8 @@
 """Public projection of the latest complete publication, with freshness checked on every read."""
+import sqlite3
 from datetime import date, datetime, time, timedelta
 
+from .core.rates import precedes_valuation
 from .core import study
 from .core.market_sessions import (
     is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close,
@@ -60,6 +62,9 @@ def _spy_session_reference(m, now, fetched, underlying, table_stamp):
 
 
 def _current_spy(m, now):
+    valuation = _aware_timestamp(m.get("valuation_at") or m.get("observed_at"))
+    if valuation is not None and "rate_asof" in m and not precedes_valuation(m["rate_asof"], valuation):
+        return missing("invalid_rate_date")
     estimated = m.get("quality") == "estimated"
     stamp = _aware_timestamp(m.get("fetched_at") if estimated else m.get("observed_at"))
     valid = _recent_cash_session(stamp, now)
@@ -106,49 +111,24 @@ def _stale(m, reason):
 def _release_current(key, m, now, calendar):
     if calendar is None:
         return _stale(m, "release_calendar_invalid")
-    if calendar.expired(now):
+    if calendar.expired(now, key):
         return _stale(m, "release_calendar_expired")
-    stamp = m.get("observed_at")
-    if not isinstance(stamp, str) or not stamp:
-        return missing("unavailable")
     try:
-        observed = date.fromisoformat(stamp)
-    except ValueError:
-        return _stale(m, "release_calendar_missing")
+        observed = date.fromisoformat(m.get("observed_at"))
+    except (TypeError, ValueError):
+        return _stale(dict(m, next_release_at=None), "release_calendar_missing")
     if observed > to_ny_time(now).date():
         return missing("unavailable")
-    boundary_raw = m.get("next_release_at")
     try:
-        boundary = datetime.fromisoformat(boundary_raw) if boundary_raw is not None else None
+        stamp, following = calendar.reading_window(key, m)
     except (TypeError, ValueError):
-        return _stale(m, "release_calendar_missing")
-    if boundary is not None and boundary.tzinfo is None:
-        return _stale(m, "release_calendar_missing")
-    if m.get("calendar_version") != calendar.version:
-        return _stale(m, "release_calendar_changed")
-    if key in catalog.MONTHLY_KEYS:
-        try:
-            expected, following = calendar.release_for(key, now)
-        except ValueError as exc:
-            return _stale(m, str(exc))
-        if (m.get("reference_period") != expected.period.isoformat()
-                or stamp != expected.release_date
-                or boundary != (following.release_at if following else None)):
-            return _stale(m, "release_overdue")
-        return m
-    if boundary is None:
-        return _stale(m, "release_calendar_missing")
-    if boundary <= now:
+        return _stale(dict(m, next_release_at=None), "release_calendar_changed")
+    if stamp > now:
+        return _stale(dict(m, next_release_at=None), "release_calendar_changed")
+    m = dict(m, calendar_version=calendar.version,
+             next_release_at=following.isoformat() if following else None)
+    if following is not None and now >= following and m.get("status") == "fresh":
         return _stale(m, "release_overdue")
-    if key in catalog.WEEKLY_KEYS:
-        try:
-            reference = date.fromisoformat(m.get("reference_period"))
-            expected = calendar.weekly_next(key, reference)
-            released = calendar.weekly_release(key, reference)
-        except (TypeError, ValueError):
-            return _stale(m, "release_calendar_missing")
-        if expected != boundary or observed != released.date() or released > now:
-            return _stale(m, "release_calendar_changed")
     return m
 
 
@@ -156,7 +136,7 @@ def _current(key, m, now, calendar=None):
     if key in ("gex", "flip"):
         return _current_spy(m, now)
     if key in catalog.RELEASE_KEYS:
-        if m.get("status") != "fresh" or m.get("value") is None:
+        if m.get("value") is None:
             return m
         return _release_current(key, m, now, calendar)
     if m.get("status") != "fresh" or m.get("value") is None:
@@ -283,13 +263,13 @@ def dashboard(root, now, mode="live"):
     pool = state.get("pool", EMPTY_POOL)
     if mode != "demo":
         try:
-            calendar = release_calendar.load()
-        except (OSError, ValueError):
+            calendar = release_calendar.load_for(root)
+        except (OSError, ValueError, sqlite3.Error):
             calendar = None
         metrics = {key: _current(key, item, now, calendar) for key, item in metrics.items()}
-        if calendar is not None and not calendar.expired(now):
+        if calendar is not None:
             for key in catalog.MONTHLY_KEYS:
-                if metrics[key].get("next_release_at"):
+                if calendar.expired(now, key) or metrics[key].get("next_release_at"):
                     # Keep a missed/expired boundary visible; do not replace it
                     # with the following release and hide an overdue reading.
                     continue

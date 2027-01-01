@@ -3,13 +3,14 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, current_thread
 import unittest
 from unittest.mock import MagicMock, patch
 
 from radar.api import response
-from radar.collector import refresh, pool_due, research_timing, run, spy_due
+from radar.collector import _research_lifetime, refresh, pool_due, research_timing, run, spy_due
 from radar.core.rates import RateCurve
-from radar.data.store import writer
+from radar.data.store import capture_study, writer
 from radar.macro import FeedSchedule, collect, daily_window
 
 NOW = datetime(2026,10,9,22,tzinfo=timezone.utc)
@@ -158,29 +159,68 @@ class ServiceTests(unittest.TestCase):
         next_day, _ = research_timing(due, (due, True))
         self.assertEqual(next_day.date().isoformat(), "2026-10-12")
 
-    def test_research_loop_runs_between_regular_ticks_without_publishing_dashboard(self):
-        now = datetime.fromisoformat("2026-10-09T19:29:00+00:00")
-        delays = []
+    def test_calendar_sync_does_not_block_regular_collection(self):
+        sync_started = Event()
+        release_sync = Event()
+        stop = Event()
+        workers = []
 
-        def sleep(delay):
-            nonlocal now
-            delays.append(delay)
-            if len(delays) == 2:
-                raise KeyboardInterrupt
-            now += timedelta(seconds=delay)
+        def sync(*args):
+            workers.append(current_thread())
+            sync_started.set()
+            release_sync.wait(5)
+
+        def regular(*args, **kwargs):
+            self.assertTrue(sync_started.wait(2))
+            self.assertTrue(workers[0].is_alive())
+            stop.set()
 
         with patch("radar.collector.datetime", wraps=datetime) as wall_clock, \
-             patch("radar.collector.research_enabled", return_value=True), \
-             patch("radar.collector.collect_spy", return_value={}) as spy, \
+             patch("radar.collector.calendar_sync.sync", side_effect=sync), \
+             patch("radar.collector.research_enabled", return_value=False), \
+             patch("radar.collector.refresh", side_effect=regular) as refresh_job:
+            wall_clock.now.return_value = NOW
+            try:
+                run(self.root, None, 900, stop=stop)
+            finally:
+                release_sync.set()
+                for worker in workers:
+                    worker.join(2)
+        refresh_job.assert_called_once()
+
+    def test_research_can_archive_while_regular_collector_holds_writer_lock(self):
+        now = datetime.fromisoformat("2026-10-09T15:30:00-04:00")
+        done = Event()
+        sample = dict(status="fresh", value=1, source="fixture", method="black76-v1",
+                      valuation_at=now.isoformat())
+
+        def record(*args):
+            capture_study(*args)
+            done.set()
+
+        with writer(self.root) as regular_db, \
+             patch("radar.collector.datetime", wraps=datetime) as wall_clock, \
+             patch("radar.collector.collect_spy", return_value={"gex": sample}), \
              patch("radar.collector.eligible_sample", return_value=True), \
-             patch("radar.collector.refresh") as regular, \
-             patch("radar.collector.time.sleep", side_effect=sleep):
-            wall_clock.now.side_effect = lambda tz=None: now
-            with self.assertRaises(KeyboardInterrupt):
-                run(self.root, None, 900)
-        self.assertEqual(delays, [60, 900])
-        spy.assert_called_once()
-        regular.assert_not_called()
+             patch("radar.collector.capture_study", side_effect=record):
+            wall_clock.now.return_value = now
+            with _research_lifetime(self.root, True):
+                self.assertTrue(done.wait(3))
+                self.assertEqual(regular_db.execute("SELECT COUNT(*) FROM spy_observations").fetchone()[0], 1)
+                self.assertIsNone(regular_db.execute("SELECT body FROM publication").fetchone())
+
+    def test_spy_snapshot_retries_after_failure_and_stops_after_success(self):
+        path = self.root / "snapshot.json"
+        path.write_text("{}")
+        schedule = FeedSchedule()
+        nope = dict(value=None, status="unavailable", reason="rates_unavailable")
+        okay = dict(value=1, status="fresh")
+        with writer(self.root) as db, patch.dict("os.environ", {"RADAR_SPY_FILE": str(path)}), \
+             patch("radar.collector.macro.collect", return_value=(RateCurve(), {})), \
+             patch("radar.collector.collect_spy", side_effect=[{"gex": nope}, {"gex": okay}]) as spy:
+            for minutes in (0, 15, 30):
+                refresh(db, self.root, NOW + timedelta(minutes=minutes), include_pool=False, schedule=schedule)
+        self.assertEqual(spy.call_count, 2)
 
     def test_nasdaq_checks_once_after_close_even_with_same_day_intraday_snapshot(self):
         schedule = FeedSchedule()
