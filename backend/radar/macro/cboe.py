@@ -124,7 +124,7 @@ def _regime(ratio, prior):
 
 
 def ratio(now, cache_dir, vix, term):
-    source = "Cboe VIX / VIX3M"
+    source = "FRED VIXCLS / Cboe VIX3M" if vix.get("source") == "FRED VIXCLS" else "Cboe VIX / VIX3M"
     if not synchronized(now, vix, term):
         return missing(source, "quote_mismatch")
     observed = vix["observed_at"]

@@ -187,7 +187,9 @@ def _curve(state, m):
     def spread(short):
         return round((rates["10Y"] - rates[short])*100, 1) if short in rates and "10Y" in rates else None
     return dict(asof=state.get("rate_asof"), rate_asof=state.get("rate_asof"), rates=rates,
-                is_fallback=m["rate10"]["status"] != "fresh", spread_10y_2y_bps=spread("2Y"),
+                is_fallback=(m["rate10"]["status"] != "fresh"
+                             or m["rate10"].get("verification") == "secondary"
+                             or m["spread"].get("reason") == "quality_review"), spread_10y_2y_bps=spread("2Y"),
                 spread_10y_3m_bps=spread("3M"), is_inverted=None if spread("2Y") is None else spread("2Y") < 0,
                 is_inverted_10y_3m=None if spread("3M") is None else spread("3M") < 0)
 

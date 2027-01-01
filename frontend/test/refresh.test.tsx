@@ -6,7 +6,7 @@ import {App} from '../src/App';
 
 Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
 const snapshot=(timestamp:string)=>({schema_version:2,mode:'live',timestamp,
-  collector:{status:'stopped'},metrics:{vix:{status:'fresh',value:20}},pool:{}});
+  collector:{status:'stopped'},metrics:{vix:{status:'fresh',value:20,observed_at:timestamp}},pool:{}});
 const response=(timestamp:string)=>new Response(JSON.stringify(snapshot(timestamp)));
 const first='2026-09-11T12:00:00Z', next='2026-09-11T12:05:00Z';
 function deferred(){
@@ -102,5 +102,32 @@ test('first successful manual read after an initial failure reports the publicat
     expect(ui.feedback()).toContain('Latest publication loaded');
     await act(async()=>ui.click());
     expect(ui.feedback()).toContain('Waiting for collection');
+  }finally{await act(async()=>ui.root.unmount());}
+});
+
+test('poll failure keeps the last snapshot visible until recovery',async()=>{
+  const ui=await mount(vi.fn().mockResolvedValueOnce(response(first))
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(response(next)));
+  try{
+    await act(async()=>ui.click());
+    expect(ui.el.querySelector('[role=alert]')?.textContent).toContain('Connection lost');
+    expect(ui.el.querySelector('[data-metric=vix]')?.textContent).toContain('20');
+    expect(ui.el.querySelector('.mode.live')).toBeNull();
+    await act(async()=>ui.click());
+    expect(ui.el.querySelector('[role=alert]')).toBeNull();
+    expect(ui.el.querySelector('.mode.live')).toBeTruthy();
+  }finally{await act(async()=>ui.root.unmount());}
+});
+
+test('operational details identify affected metrics and the latest audit',async()=>{
+  const data={...snapshot(first),health:{status:'degraded',metrics:{vix:{state:'review'}},
+    audit:{checked_at:first,missing:12},backup:{checked_at:first,status:'failed'}}};
+  const ui=await mount(vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(data))));
+  try{
+    const panel=ui.el.querySelector('details.systemHealth')!;
+    expect(panel.textContent).toContain('Pending verification');
+    expect(panel.textContent).toContain('VIX');
+    expect(panel.textContent).toContain('12');
+    expect(panel.textContent).toContain('Restore check failed');
   }finally{await act(async()=>ui.root.unmount());}
 });

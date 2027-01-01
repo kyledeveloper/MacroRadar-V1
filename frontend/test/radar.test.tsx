@@ -96,7 +96,7 @@ test('health ranges apply metric-specific boundaries and respect data quality',(
   expect(health('ratio',0.99,'BACKWARDATION')).toBe('risk');
   expect(health('ratio',0.94,'CONTANGO')).toBe('good');
   expect(health('rate10',4.25)).toBeNull();
-  expect(bandHealth('vix',parseSnapshot(sample).metrics.vix)).toBeNull();
+  expect(bandHealth('vix',parseSnapshot(sample).metrics.vix)).toBe('caution');
 });
 
 test('fresh regime badges show health colours while non-directional status stays neutral',()=>{
@@ -116,7 +116,8 @@ test('fresh regime badges show health colours while non-directional status stays
   expect(tag('hy').classList.contains('health-risk')).toBe(true);
   expect(tag('hy').getAttribute('aria-label')).toContain('Health: Risk');
   expect(tag('vix').getAttribute('data-health')).toBe('caution');
-  expect(tag('vix').classList.contains('fresh')).toBe(true);
+  expect(tag('vix').classList.contains('fresh')).toBe(false);
+  expect(node.querySelector('[data-metric=vix] .timing')?.textContent).toBe('Current');
   expect(node.querySelector('.healthLegend')!.textContent).toContain('Healthy');
   expect(node.querySelector('.healthLegend')!.textContent).toContain('Caution');
   expect(node.querySelector('.healthLegend')!.textContent).toContain('Risk');
@@ -131,7 +132,8 @@ test('a valid zero is distinct from absent, undated, stale, and fallback data',(
   expect(text('gex')).toContain('Flat gamma');
   expect(text('flip')).not.toContain('0.00');
   expect(text('vix')).toContain('23.77');
-  expect(text('vix')).toContain('Stale');
+  expect(node.querySelector('[data-metric=vix] .timing')?.textContent).toBe('Stale');
+  expect(node.querySelector('[data-metric=vix] .health-caution')?.textContent).toBe('Caution');
   expect(text('ivr')).not.toContain('42.13');
   expect(text('ratio')).not.toContain('1.33');
   expect(text('breadth')).toContain('61.77%');

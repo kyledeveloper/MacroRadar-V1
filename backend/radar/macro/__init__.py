@@ -7,7 +7,7 @@ from radar.core.market_sessions import (
     is_completed_baseline_fresh, is_nyse_trading_day, latest_completed_session_date, session_close, to_ny_time,
 )
 from radar.core.rates import RateCurve
-from . import catalog, cboe, markets, release_calendar
+from . import catalog, cboe, markets, release_calendar, secondary
 from .observations import FEED_ERRORS, missing, read_state, write_state
 
 
@@ -118,6 +118,8 @@ def cboe_closes(now, cache_dir, schedule, previous):
     if pending and schedule.daily_due("cboe", now, False):
         for symbol in pending:
             item = cboe.index(symbol, now, close_only=True)
+            if symbol == "VIX":
+                item = secondary.vix(now, item)
             if item.get("status") == "fresh" and item.get("observed_at") == session:
                 closes[symbol] = item
                 changed = True
@@ -160,6 +162,9 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None, cal
             curve = RateCurve(asof="", is_fallback=True, is_frozen=True)
             for key in ("rate10", "spread"):
                 metrics[key] = missing("US Treasury")
+        metrics["rate10"], metrics["spread"] = secondary.treasury(now, metrics["rate10"], metrics["spread"])
+        if metrics["rate10"].get("verification") == "secondary":
+            curve = RateCurve(asof="", is_fallback=True, is_frozen=True)
         if schedule is not None:
             schedule.curve = curve
 
@@ -169,6 +174,7 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None, cal
     closes = cboe_closes(now, cache_dir, schedule, previous) if schedule is not None else {}
     if schedule is None:
         metrics["vix"], metrics["vix3m"] = cboe.volatility_pair(now)
+        metrics["vix"] = secondary.vix(now, metrics["vix"])
     elif intraday:
         metrics["vix"], metrics["vix3m"] = cboe.volatility_pair(now, baselines=closes)
     elif close_ready:
@@ -179,7 +185,7 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None, cal
     if "vix" in metrics or "vix3m" in metrics:
         readings = previous | metrics
         try:
-            if "vix" in readings and "vix3m" in readings:
+            if "vix" in readings and "vix3m" in readings and not readings["vix"].get("review_reason"):
                 metrics["ratio"] = cboe.ratio(now, cache_dir, readings["vix"], readings["vix3m"])
         except FEED_ERRORS:
             metrics["ratio"] = missing("Cboe VIX / VIX3M")
@@ -258,8 +264,8 @@ def collect(now: datetime, cache_dir: Path, *, schedule=None, previous=None, cal
     vix = closes.get("VIX", readings.get("vix", {}))
     hv = readings.get("hv20", {})
     if schedule is None and hv.get("observed_at") == session and vix.get("observed_at") != session:
-        vix = cboe.index("VIX", now, close_only=True)
-    if all(item.get("observed_at") == session and item.get("status") == "fresh" for item in (vix, hv)):
+        vix = secondary.vix(now, cboe.index("VIX", now, close_only=True))
+    if not vix.get("review_reason") and all(item.get("observed_at") == session and item.get("status") == "fresh" for item in (vix, hv)):
         premium = markets.premium(now, vix, hv)
         if premium != previous.get("vrp"):
             metrics["vrp"] = premium

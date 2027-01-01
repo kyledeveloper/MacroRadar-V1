@@ -11,8 +11,8 @@ from threading import Event, Thread
 import sqlite3
 from xml.etree.ElementTree import ParseError
 
-from . import backfill, equities, macro, recovery
-from .application import equity_update, missing
+from . import backfill, equities, macro, recovery, monitor, quality
+from .application import dashboard, equity_update, missing
 from .core.market_sessions import NY_TZ, is_completed_baseline_fresh, latest_completed_session_date, is_nyse_trading_day, session_close, to_ny_time
 from .core.rates import RateCurve
 from .core.study import collection_window, eligible_sample
@@ -22,6 +22,7 @@ from .data.store import capture_spot, capture_study, collector_lifetime, publish
 from .equities.reference import SERIES
 from .macro import calendar_sync, release_calendar
 from .macro.catalog import RELEASE_KEYS
+from .macro.observations import write_state
 
 log = logging.getLogger(__name__)
 FEED_ERRORS = (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError, HTTPException, ParseError)
@@ -93,6 +94,15 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
         curve, metrics = macro.collect(now, root / "feeds", schedule=schedule, previous=previous, calendar_root=root)
     if stop is not None and stop.is_set():
         return
+    metrics, held = quality.screen(db, now, metrics, previous)
+    if held.intersection({"rate10", "spread"}):
+        curve = RateCurve(asof="", is_fallback=True, is_frozen=True)
+        if schedule is not None:
+            schedule.curve = curve
+    if schedule is not None and schedule.cboe_closes and held.intersection({"vix", "vix3m"}):
+        for key in held:
+            schedule.cboe_closes.pop(key.upper(), None)
+        write_state(root / "feeds" / "cboe-closes.json", schedule.cboe_closes)
     if RELEASE_KEYS.intersection(metrics):
         with release_calendar.publication_lock(root):
             try:
@@ -108,6 +118,7 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
                 publish(db, published, metrics, curve=curve)
     elif metrics:
         publish(db, clock(), metrics, curve=curve)
+    success = any(item.get("status") == "fresh" and item.get("value") is not None for item in metrics.values())
     path = os.getenv("RADAR_SPY_FILE")
     signature = snapshot_signature(path) if path else None
     due = schedule is None or (
@@ -118,6 +129,7 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
         if stop is not None and stop.is_set():
             return
         publish(db, clock(), exposures)
+        success |= exposures.get("gex", {}).get("status") == "fresh"
         if path and schedule is not None and exposures.get("gex", {}).get("status") == "fresh":
             schedule.snapshot_signature = signature
     if include_pool and (stop is None or not stop.is_set()):
@@ -131,6 +143,8 @@ def refresh(db, root, now, symbols=None, *, include_pool=True, schedule=None, pr
         else:
             pool = equities.summary(db, pool_time, symbols)
         equity_update(db, clock(), pool)
+        success |= pool.get("breadth") is not None or pool.get("ivr") is not None
+    return success
 
 
 def collect_spy(db, clock, curve, path, *, stop=None):
@@ -204,7 +218,7 @@ def _research_loop(root, stop):
         now = datetime.now(timezone.utc)
         due, _ = research_timing(now, attempt)
         if due > now:
-            stop.wait((due - now).total_seconds())
+            stop.wait(min(30, (due - now).total_seconds()))
             continue
         accepted = False
         try:
@@ -245,9 +259,11 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
     study_enabled = not once and research_enabled()
     regular_due = datetime.now(timezone.utc)
     last_calendar_day = None
+    last_audit = None
     calendar_job = None
     recovery_due = regular_due
     recovery_job = None
+    wake_at = regular_due
     with collector_lifetime(root) as record, _research_lifetime(root, study_enabled, stop), ExitStack() as cleanup:
         recovery_worker = None
         if recover_history and not once:
@@ -255,6 +271,14 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
         cleanup.callback(stop.set)
         while not stop.is_set():
             now = datetime.now(timezone.utc)
+            if now < wake_at and not (recovery_job and recovery_job.done()):
+                stop.wait(min(30, (wake_at - now).total_seconds()))
+                continue
+            if now - wake_at > timedelta(minutes=5):
+                log.info("Schedule resumed after a delay, checking missed feeds")
+                regular_due = recovery_due = now
+                schedule = macro.FeedSchedule()
+            success = False
             record(now)
             local = to_ny_time(now)
             if (schedule is not None and local.hour >= 6 and local.date() != last_calendar_day
@@ -283,6 +307,7 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
                                 asof, start, end, sessions, rows = prepared
                                 _, inserted = backfill.apply(root, db, asof, start, sessions, rows, symbols,
                                                              missing_only=True)
+                                last_audit = None
                                 log.info("History recovery %s to %s: %d rows added", start, end, inserted)
                         except Exception:
                             log.exception("History recovery failed; will retry")
@@ -296,21 +321,32 @@ def run(root, symbols, interval, once=False, macro_only=False, *, recover_histor
                     due = not macro_only and (once or (
                         macro.daily_window("pool", now) and pool_due(previous.get("pool", {}), now)
                     ))
-                    refresh(db, root, now, symbols, include_pool=due, schedule=schedule,
-                            previous=previous.get("metrics", {}), stop=stop)
+                    success = refresh(db, root, now, symbols, include_pool=due, schedule=schedule,
+                                      previous=previous.get("metrics", {}), stop=stop)
                     if stop.is_set():
                         break
                     log.info("Checked scheduled feeds in %s", root)
                     regular_due = datetime.now(timezone.utc) + timedelta(seconds=interval)
+            if not once and local.date() != last_audit:
+                try:
+                    write_state(root / "history-audit.json", monitor.audit(root, now))
+                    last_audit = local.date()
+                except (OSError, ValueError, sqlite3.Error):
+                    log.exception("History audit failed")
             completed = datetime.now(timezone.utc)
             if once:
-                record(now, completed)
+                record(now, completed, success=success)
                 return
+            try:
+                monitor.notify(root, completed, monitor.data_health(root, completed, dashboard(root, completed)))
+            except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+                log.exception("Could not update local alerts")
             _, reserve_end = research_timing(completed, None) if study_enabled else (None, None)
             next_run = max(regular_due, reserve_end) if reserve_end else regular_due
             delay = max(0, (next_run - completed).total_seconds())
-            record(now, completed, delay)
-            stop.wait(delay)
+            record(now, completed, delay, success=success)
+            wake_at = next_run
+            stop.wait(min(delay, 30))
         log.info("Collector stopped")
 
 

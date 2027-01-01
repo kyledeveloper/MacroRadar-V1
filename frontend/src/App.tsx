@@ -80,19 +80,23 @@ function Tag({name,reading,lang}:{name:Name,reading:Reading,lang:Language}){
   const uncertain=reading.coverageLimited || (reading.quoteTimeUnknown && !reading.regime);
   const model=reading.modelRegime ? message(lang,reading.modelRegime) : null;
   const health=bandHealth(name,reading);
-  const label=(reading.reason==='history_close' ? t.history_close : null)
-    || (model ? t.modelEstimate+' · '+model : null)
-    || (reading.status==='fresh' && !uncertain ? message(lang,name==='spread' && health==='caution' ? 'curveFlat' : reading.regime) : null)
-    || (health ? t[healthKeys[health]] : null)
-    || (reading.status==='fresh' && (uncertain || reading.quoteTimeUnknown) ? t.estimated : t[reading.status]);
-  const estimate=!model && reading.quality==='estimated' && label!==t.estimated && reading.status!=='reference'
-    ? ' · '+t.estimated : '';
-  const style=reading.status==='fresh' && (reading.quality==='estimated' || uncertain || reading.quoteTimeUnknown)
-    ? 'estimated' : reading.status;
+  const regime=reading.status==='fresh' && !uncertain
+    ? message(lang,name==='spread' && health==='caution' ? 'curveFlat' : reading.regime) : null;
+  const estimated=reading.quality==='estimated' || uncertain || reading.quoteTimeUnknown;
+  const label=model ? t.modelEstimate+' · '+model : regime || (health ? t[healthKeys[health]] : null);
   const healthText=health ? t.healthTitle+': '+t[healthKeys[health]] : '';
-  return <span className={'tag '+style+(health?' health-'+health:'')} data-health={health??undefined}
-    aria-label={health ? label+estimate+' · '+healthText : undefined}
-    title={label+estimate+(healthText?' · '+healthText:'')}>{label}{estimate}</span>;
+  const timing=reading.status==='fresh' && (!reading.observed_at || reading.quoteTimeUnknown)
+    ? t.timeUnknown : t[reading.status];
+  return <span className="metricTags">
+    {reading.reason==='history_close' && <span className="tag">{t.history_close}</span>}
+    {label && <span className={'tag'+(health?' health-'+health:'')} data-health={health??undefined}
+      aria-label={health ? label+' · '+healthText : undefined}
+      title={healthText || label}>{label}</span>}
+    {estimated && !model && reading.status!=='reference' && <span className="tag">{t.estimated}</span>}
+    <span className="tag timing" data-status={reading.status} title={t.timeliness+' · '+timing}>
+      <Clock3 size={12} aria-hidden="true"/>{timing}
+    </span>
+  </span>;
 }
 
 function GammaEvidence({reading:m,lang,detail=false}:{reading:Reading,lang:Language,detail?:boolean}){
@@ -328,7 +332,7 @@ function Collection({snapshot,lang}:Props){
       <span>{t.lastCompleted} · {dateLabel(c.lastCompletedAt,lang)}</span>
       {c.overdue && <strong className="caution">{t.overdue}</strong>}
     </> : <strong>{t[snapshot.mode]}</strong>}
-    <span>{t.fresh} {counts.fresh}{estimates>0 && ` (${t.includesEstimate} ${estimates})`}</span>
+    <span>{t.timeliness} · {t.fresh} {counts.fresh}{estimates>0 && ` (${t.includesEstimate} ${estimates})`}</span>
     {counts.reference>0 && <span>{t.reference} {counts.reference}</span>}
     <span>{t.stale} {counts.stale}</span>
     <span>{t.unavailable} {counts.unavailable}</span>
@@ -336,11 +340,31 @@ function Collection({snapshot,lang}:Props){
   </div>;
 }
 
+function SystemHealth({snapshot,lang}:Props){
+  const h=snapshot.health, t=packs[lang], c=snapshot.collector;
+  if(!h) return null;
+  const issues=h.issues||h.backupFailed||(snapshot.mode==='live'&&(c.overdue||c.status==='stopped'||c.status==='unknown'));
+  const labels={review:t.quality_review,missing:t.dataMissing,waiting:t.dataWaiting,limited:t.dataLimited};
+  return <details className="systemHealth">
+    <summary className={issues?'caution':''}>{t.systemHealth} · {issues?t.systemIssue:t.systemOk}</summary>
+    {Object.entries(labels).map(([state,label])=>{
+      const keys=names.filter(key=>h.states[key]===state);
+      return keys.length>0 && <p key={state}><b>{label} · {keys.length}</b> {keys.map(key=>{
+        const source=snapshot.metrics[key].source;
+        return source&&(state==='missing'||state==='review')?tickers[key]+' ('+source+')':tickers[key];
+      }).join(', ')}</p>;
+    })}
+    {h.auditAt&&<p>{t.auditGaps} · {h.gaps} · {dateLabel(h.auditAt,lang)}</p>}
+    {h.backupAt&&<p>{t.backupCheck} · {h.backupFailed?t.backupFailed:t.systemOk} · {dateLabel(h.backupAt,lang)}</p>}
+  </details>;
+}
+
 export function Dashboard({snapshot,lang}:Props){
   const [selected,select]=useState<Name|null>(null);
   const t=packs[lang], {gex,flip}=snapshot.metrics;
   return <>
     <Collection snapshot={snapshot} lang={lang}/>
+    <SystemHealth snapshot={snapshot} lang={lang}/>
     <div className="highlights">
       <section className="gamma">
         <ScopeGraphic/>
@@ -351,7 +375,7 @@ export function Dashboard({snapshot,lang}:Props){
         </button>
         <button className="flip" data-metric="flip" onClick={()=>select('flip')}>
           {t.flip} <strong>{formatted('flip',flip.value,lang)}</strong>
-          {(flip.status!=='fresh'||flip.quality==='estimated') && <Tag name="flip" reading={flip} lang={lang}/>}<ArrowUpRight size={14}/>
+          <Tag name="flip" reading={flip} lang={lang}/><ArrowUpRight size={14}/>
         </button>
         <div className="gammaNote">
           {gex.spot!==null && gex.included>0 &&
@@ -408,6 +432,7 @@ function preferred():Language{
 export function App(){
   const [lang,setLang]=useState<Language>(preferred);
   const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
+  const [disconnected,setDisconnected]=useState(false);
   const [busy,setBusy]=useState(true);
   const [feedback,setFeedback]=useState<'refreshing'|'updated'|'unchanged'|'failed'|null>(null);
   const request=useRef<{controller:AbortController; timer:ReturnType<typeof setTimeout>}|null>(null);
@@ -434,11 +459,13 @@ export function App(){
       const previous=lastPublished.current;
       const newer=!!s.timestamp && (!previous || Date.parse(s.timestamp)>Date.parse(previous));
       lastPublished.current=s.timestamp;
+      setDisconnected(false);
       setSnapshot(s);
       if(manual) setFeedback(newer?'updated':'unchanged');
     }).catch(()=>{
       if(request.current!==current) return;
-      setSnapshot(null);
+      setDisconnected(true);
+      setSnapshot(previous=>previous?.mode==='demo'?null:previous);
       if(manual) setFeedback('failed');
     }).finally(()=>{
       clearTimeout(timer);
@@ -457,6 +484,13 @@ export function App(){
       if(current){clearTimeout(current.timer);current.controller.abort();}
     };
   },[refresh]);
+  const visibleSnapshot:Snapshot|null=snapshot&&disconnected?{
+    ...snapshot,mode:'offline',health:undefined,curve:[],
+    metrics:Object.fromEntries(names.map(key=>{
+      const m=snapshot.metrics[key];
+      return [key,m.value===null?m:{...m,status:'stale',regime:null,modelRegime:null,reason:'disconnected'}];
+    })) as Snapshot['metrics'],
+  }:snapshot;
   return <>
     <header><div className="wrap">
       <div className="brand"><Radar size={28} strokeWidth={2.2}/>MacroRadar</div>
@@ -472,13 +506,14 @@ export function App(){
     <main className="wrap" aria-busy={busy}>
       <div className="title">
         <h1>{t.title}</h1>
-        {snapshot&&<><span className={'mode '+snapshot.mode}>{t[snapshot.mode]}</span>
+        {snapshot&&<><span className={'mode '+(disconnected?'stale':snapshot.mode)}>{disconnected?t.offline:t[snapshot.mode]}</span>
           <small>{t.published} · {dateLabel(snapshot.timestamp,lang)}</small></>}
       </div>
+      {snapshot&&disconnected&&<p role="alert" className="disconnectWarning">{t.disconnected}</p>}
       {feedback&&<p className="refreshStatus" data-refresh-status role="status">
         {t[('refresh_'+feedback) as 'refresh_refreshing'|'refresh_updated'|'refresh_unchanged'|'refresh_failed']}
       </p>}
-      {snapshot?<Dashboard snapshot={snapshot} lang={lang}/>:
+      {visibleSnapshot?<Dashboard snapshot={visibleSnapshot} lang={lang}/>:
         busy?<div className="blank" role="status"><Radar/>{t.loading}</div>:
         <div className="blank" role="alert"><CircleAlert/>{t.loadingError}</div>}
     </main>

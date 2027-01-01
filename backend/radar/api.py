@@ -9,6 +9,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlsplit
 
 from .application import dashboard
+from . import monitor
 from .data.history import KEYS, read_history
 
 
@@ -26,10 +27,17 @@ def response(path, root, now, mode, query=""):
         except (sqlite3.Error, ValueError, OSError):
             logging.exception("Cannot read metric history")
             return 503, b'{"error":"history_unavailable"}'
-    if path != "/api/v1/macro":
+    if path == "/health/collector":
+        result = monitor.collector_health(root, now, mode)
+        return (503 if result["status"] == "degraded" else 200), json.dumps(result).encode()
+    if path not in ("/api/v1/macro", "/health/data"):
         return 404, b'{"error":"not_found"}'
     try:
         report = dashboard(root, now, mode)
+        health = monitor.data_health(root, now, report)
+        if path == "/health/data":
+            return (503 if health["status"] == "degraded" else 200), json.dumps(health).encode()
+        report["health"] = health
         return 200, json.dumps(report, allow_nan=False).encode()
     except (sqlite3.Error, ValueError, TypeError, KeyError, OSError):
         logging.exception("Cannot read published snapshot")

@@ -6,7 +6,7 @@ import logging
 import sqlite3
 from threading import BoundedSemaphore
 
-from . import equities
+from . import equities, quality as checks
 from .core.market_sessions import to_ny_time
 from .data import daily, history
 from .data.store import _read, writer
@@ -302,6 +302,7 @@ def apply(root, db, now, start, sessions, public, symbols, *, v2_only=False, mis
         # Keep the backfill's existing evidence precedence before ignoring stored conflicts.
         if missing_only:
             rows = _missing_candidates(db, rows, dates)
+        rows = checks.screen_history(db, now, list(rows))
         changed_before = db.total_changes
         if not v2_only and not missing_only and db.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='equity_iv'").fetchone():

@@ -22,7 +22,8 @@ class RuntimeTests(unittest.TestCase):
             get('http://example.invalid')
         for status, attempts in [(403, 1), (429, 3), (503, 3)]:
             error = HTTPError('https://example.invalid', status, 'error', {}, None)
-            with patch('radar.data.http._open', side_effect=error) as fetch, patch('time.sleep'):
+            with patch('radar.data.http._cooldowns', {}), \
+                    patch('radar.data.http._open', side_effect=error) as fetch, patch('time.sleep'):
                 with self.assertRaises(HTTPError):
                     get('https://example.invalid')
                 self.assertEqual(fetch.call_count, attempts)

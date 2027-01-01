@@ -136,7 +136,7 @@ def _progress(root):
     try:
         data = json.loads((root / "collector-status.json").read_text())
         result = {}
-        for key in ("started_at", "last_completed_at", "next_run_at"):
+        for key in ("started_at", "last_completed_at", "next_run_at", "last_success_at"):
             value = data.get(key)
             if value is not None and datetime.fromisoformat(value).tzinfo is None:
                 return {}
@@ -159,10 +159,12 @@ def collector_lifetime(root):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         progress = _progress(root)
 
-        def record(started, completed=None, interval=None):
+        def record(started, completed=None, interval=None, *, success=False):
             progress.update(started_at=started.isoformat(), next_run_at=None)
             if completed is not None:
                 progress["last_completed_at"] = completed.isoformat()
+                if success:
+                    progress["last_success_at"] = completed.isoformat()
                 if interval is not None:
                     progress["next_run_at"] = (completed + timedelta(seconds=interval)).isoformat()
             _save_progress(root, progress)
@@ -194,4 +196,4 @@ def collector_status(root, now):
     elif status == "running":
         status = "unknown"
     return dict(status=status, started_at=started, last_completed_at=data.get("last_completed_at"),
-                next_run_at=due, overdue=overdue)
+                next_run_at=due, overdue=overdue, last_success_at=data.get("last_success_at"))

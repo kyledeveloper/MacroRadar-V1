@@ -57,6 +57,10 @@ export interface Reading {
 }
 
 export interface Snapshot {
+  health?:{
+    issues:boolean; states:Partial<Record<Name,string>>;
+    auditAt:string|null; gaps:number; backupAt:string|null; backupFailed:boolean;
+  };
   collector:{
     status:'running'|'waiting'|'stopped'|'unknown';
     lastCompletedAt:string|null;
@@ -209,7 +213,13 @@ export function parseSnapshot(input:unknown):Snapshot {
     lastCompletedAt:time(c.last_completed_at), startedAt:time(c.started_at),
     nextRunAt:time(c.next_run_at), overdue:c.overdue===true,
   };
-  return {collector,mode:data.mode,timestamp:time(data.timestamp),metrics:items,study:studyData(data.study),curve:points,
+  const h=obj(data.health), audit=obj(h.audit), backup=obj(h.backup), checks=obj(h.metrics);
+  const health=h.status==='ok'||h.status==='degraded'?{
+    issues:h.status==='degraded', auditAt:time(audit.checked_at), gaps:count(audit.missing),
+    backupAt:time(backup.checked_at), backupFailed:backup.status==='failed'||backup.mirror==='failed',
+    states:Object.fromEntries(names.map(key=>[key,text(obj(checks[key]).state)??''])),
+  }:undefined;
+  return {health,collector,mode:data.mode,timestamp:time(data.timestamp),metrics:items,study:studyData(data.study),curve:points,
     pool:{name:text(pool.name)??'',session:time(pool.session),total:count(pool.total),
       version:text(pool.version),breadthSource:text(pool.breadth_source),
       eligible:count(pool.eligible),breadth_count:count(pool.breadth_count),

@@ -63,7 +63,7 @@ export const bands:Partial<Record<Name, Band[]>> = {
 
 export function bandHealth(name:Name, reading:Reading):Health|null {
   const {value, regime}=reading;
-  if (reading.status!=='fresh' || value===null || reading.quality || reading.coverageLimited ||
+  if (reading.status==='unavailable' || reading.status==='reference' || value===null || reading.quality || reading.coverageLimited ||
       reading.quoteTimeUnknown || regime==='UNAVAILABLE') return null;
   // The collector owns VIX ratio hysteresis and classifies GEX before rounding.
   if (name==='ratio') {

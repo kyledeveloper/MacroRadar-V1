@@ -237,3 +237,14 @@ dialog article { padding:clamp(16px,4vw,30px) }
   .calendar .sectionHead { padding: 16px 18px 12px }
   .calendar th, .calendar td { padding: 9px 12px }
 }
+
+.metricTags { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; max-width:100% }
+.figure .metricTags { justify-content:flex-end }
+.tag.timing { gap:4px; background:transparent; padding-inline:2px }
+.timing[data-status="stale"] { font-weight:700; text-decoration:underline dotted; text-underline-offset:3px }
+.systemHealth { margin: 0 0 16px; font-size: 13px; color: var(--sub) }
+.systemHealth summary { color: var(--mint); cursor: pointer; font-weight: 600 }
+.systemHealth summary.caution { color: #934600 }
+.systemHealth p { margin-top: 6px; overflow-wrap: anywhere }
+.systemHealth b { margin-right: 8px }
+.disconnectWarning { padding: 12px 16px; background: #fff0d4; color: #793e05; border-radius: 8px; margin-bottom: 14px }

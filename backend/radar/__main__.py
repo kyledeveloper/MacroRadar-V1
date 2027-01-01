@@ -8,7 +8,7 @@ import sqlite3
 import os
 from pathlib import Path
 
-from . import api, backfill, collector
+from . import api, backfill, collector, monitor, recovery
 from .data.history import KEYS
 from .macro import calendar_sync
 from .macro.catalog import NEW_KEYS, RELEASE_KEYS
@@ -29,6 +29,8 @@ def main():
     job.add_argument("--interval", type=int, default=900, help="Seconds between schedule checks (minimum 60)")
     job.add_argument("--recover-history", action="store_true",
                      help="Back up SQLite and refill recent history on startup and daily")
+    sub.add_parser("verify-backup", help="Test the most recent local backup in isolation")
+    sub.add_parser("audit", help="Report 30-day history gaps without changing data")
     sub.add_parser("sync-calendar", help="Refresh and validate official release schedules")
     load = sub.add_parser("import", help="Import raw, dated call quotes")
     load.add_argument("csv", type=Path)
@@ -46,7 +48,11 @@ def main():
         return
     raw = os.getenv("RADAR_SYMBOLS")
     symbols = [s.strip() for s in raw.split(",")] if raw else None
-    if args.command == "sync-calendar":
+    if args.command == "verify-backup":
+        print(json.dumps(recovery.verify(root, datetime.now(timezone.utc)), indent=2))
+    elif args.command == "audit":
+        print(json.dumps(monitor.audit(root, datetime.now(timezone.utc)), indent=2))
+    elif args.command == "sync-calendar":
         result = calendar_sync.sync(root, datetime.now(timezone.utc), force=True)
         print(json.dumps(result, indent=2))
         if any(item["status"] == "rejected" for item in result["results"].values()):
@@ -90,5 +96,5 @@ if __name__ == "__main__":
         pass
     except BlockingIOError:
         raise SystemExit("Another collector or import is running")
-    except (ValueError, sqlite3.Error) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         raise SystemExit(str(error))

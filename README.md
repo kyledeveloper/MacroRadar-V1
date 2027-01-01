@@ -101,3 +101,11 @@ V2 daily series follow the completed-session rules. Release readings become stal
 ### SPY GEX research
 
 Open SPY net gamma exposure for expiry buckets, the ex-0DTE reading, four positioning scenarios and prospective research. Run the collector to build history. Public Nasdaq estimates are ineligible for strict pairing. For American comparison set `RADAR_SPY_DIVIDENDS` in the collector environment to a verified local cash dividend calendar. See [calendar format, limits and verification](docs/p2-verification.md).
+
+## Operational checks
+
+Use `GET /health` for HTTP liveness, `GET /health/collector` for the live worker lock and overdue checks, and `GET /health/data` for per-series deadlines, verification holds, history gaps and backup checks. The latter two return JSON with HTTP 503 when degraded. The dashboard keeps the last live readings marked stale while disconnected.
+
+From backend, run `python3.12 -m radar audit` for a read-only 30-day gap report or `python3.12 -m radar verify-backup` to restore the latest local backup in a temporary directory and exercise the API. Continuous collection with `--recover-history` checks backups automatically. Set `RADAR_BACKUP_DIR` to an existing private mounted directory to mirror verified copies. External retention is managed separately. Changes to data alerts are logged locally in `alerts.json`. Optional macOS notifications use `RADAR_LOCAL_ALERTS=1`.
+
+Daily checks compare exact-date FRED DGS10, DGS2 and VIXCLS readings with Treasury and Cboe data when available. A secondary yield never supplies a pricing curve. Cross-source conflicts and unusual moves are held for review. Inspect `quality_events` and `quality_holds` in SQLite for evidence and blocked dates. See the [detailed operating notes](README.zh-CN.md#可靠性检查与恢复) for thresholds and limitations.

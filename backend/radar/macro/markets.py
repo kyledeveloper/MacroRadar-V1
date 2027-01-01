@@ -482,7 +482,7 @@ def hv20(prices):
 
 
 def premium(now, vix, hv):
-    source = "Cboe VIX / " + hv["source"]
+    source = ("FRED VIXCLS" if vix.get("source") == "FRED VIXCLS" else "Cboe VIX") + " / " + hv["source"]
     if not all(item["status"] == "fresh" for item in (vix, hv)):
         return missing(source)
     if vix["observed_at"] != hv["observed_at"]:
